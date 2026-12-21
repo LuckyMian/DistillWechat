@@ -176,3 +176,24 @@ class TestStore(unittest.TestCase):
         finally:
             desk.store.db.close()
             root.destroy()
+
+    def test_sidebar_summary(self):
+        from sample_ui import synthetic
+        import autochat,cv2
+        for dark in (True,False):
+            image=synthetic('模拟项目','当前正文',dark)
+            cv2.circle(image,(109,224),8,(56,70,245),-1)
+            chats=[(1,'模拟项目','项目群'),(2,'模拟忽略','不监控'),(3,'其他会话','普通私聊')]
+            names,title,box,previews,unread=autochat.monitor(image,chats,'普通私聊')
+            self.assertEqual(unread,[(3,'其他会话')])
+            self.assertEqual(previews,[(3,'其他会话',True,'消息预览')])
+            self.assertFalse(autochat.monitor(image,[],'不监控')[3])
+
+    def test_preview_upgrade(self):
+        i=self.s.add('其他会话')
+        self.assertEqual(self.s.ingest(i,'测试','列表摘要'),1)
+        self.assertEqual(self.s.ingest(i,'测试','列表摘要'),0)
+        self.s.ingest(i,'测试','窗口 OCR')
+        self.assertEqual(len(self.s.rows(i)),1)
+        self.assertTrue(self.s.rows(i)[0]['source'].startswith('窗口 OCR'))
+        self.assertEqual(self.s.ingest(i,'测试','列表摘要'),0)

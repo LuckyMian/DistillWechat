@@ -14,6 +14,11 @@ def layout(frame):
     g=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY).astype(np.int16)
     h,w=g.shape
     borders=np.flatnonzero((abs(np.diff(g,axis=1))>=3).mean(0)>.56)+1
+    if not any(43<=x<=155 for x in borders):
+        # A scaled screenshot may spread the rail boundary across adjacent pixels.
+        edges=(abs(g[:,4:]-g[:,:-4])>=5).mean(0)>.25
+        rails=[int((a+b)//2+2) for a,b in spans(edges[:156]) if b-a<=7]
+        borders=np.r_[np.asarray(rails,dtype=int),borders]
     for left in borders:
         if not 43<=left<=155: continue
         s=left/61
@@ -31,9 +36,10 @@ def layout(frame):
     return None
 
 
-def labels(gray,left,right,s,starts):
+def labels(gray,left,right,s,starts,positions=False):
     import numpy as np, cv2
     crops=[]
+    anchors=[]
     for y in starts:
         # Only the upper name line. Drop muted timestamps, lower previews and badges.
         p=gray[y-physical(2,s):y+physical(20,s),left+physical(54,s):right-physical(8,s)]
@@ -50,13 +56,14 @@ def labels(gray,left,right,s,starts):
         glyph=ink[max(0,rows[0]-physical(3,s)):rows[-1]+physical(4,s),
                   max(0,cols[0]-physical(3,s)):end+physical(4,s)]
         crops.append(cv2.cvtColor(np.clip(255-glyph*1.45,0,255).astype('uint8'),cv2.COLOR_GRAY2BGR))
+        anchors.append(y)
     if not crops: return []
     result,_=vision.engine().text_rec(crops,False)
     names=[]
-    for text,score,*_ in result:
+    for y,(text,score,*_) in zip(anchors,result):
         name=re.sub(r'[.。…]{2,}$','…',text.strip())
         if score>=.78 and name and not re.fullmatch(r'搜索|聊天|通讯录|\d{1,2}[:：]\d{2}|[.。…]+',name):
-            names.append(name)
+            names.append((name,y) if positions else name)
     return names
 
 
@@ -70,6 +77,62 @@ def scan(frame):
     g,left,right,s,starts=info
     names=labels(*info)
     return names,*active(frame,g,right,s)
+
+
+def monitor(frame,chats,default):
+    info=layout(frame)
+    if not info: return [],'',None,[],[]
+    g,left,right,s,_=info
+    rows=labels(*info,positions=True)
+    names=[name for name,_ in rows]
+    title,box=active(frame,g,right,s)
+    previews,unread=sidebar(frame,info,rows,title,chats,default)
+    return names,title,box,previews,unread
+
+
+def sidebar(frame,info,rows,title,chats,default):
+    import cv2,numpy as np
+    g,left,right,s,_=info
+    crops,targets,unread=[],[],[]
+    px=lambda v:physical(v,s)
+    for name,y in rows:
+        key=vision.normalize(name)
+        if not key or sum(vision.normalize(n)==key for n,_ in rows)!=1: continue
+        candidates=[(i,cat) for i,n,cat in chats if matches(n,key) or matches(key,vision.normalize(n))]
+        if len(candidates)>1: continue
+        i,cat=candidates[0] if candidates else (None,default)
+        if cat=='不监控' or matches(key,title): continue
+        # The unread marker must extend outside the avatar, to avoid red profile photos.
+        badge=frame[y-px(9):y+px(6),left+px(41):left+px(57)].astype('int16')
+        b,gc,r=cv2.split(badge)
+        red=(r>165)&(r-gc>65)&(r-b>50)
+        marked=red.sum()>=12*s*s and red[:px(8)].sum()>=4*s*s
+        if marked: unread.append((i,name))
+        if y+px(39)>len(g): continue
+        patch=g[y+px(20):y+px(39),left+px(54):right-px(12)]
+        bg=int(np.median(patch[:,:max(1,px(2))]))
+        ink=np.abs(patch-bg)
+        mask=ink>max(10,min(24,ink.max()*.24))
+        cols=np.flatnonzero(mask.any(0))
+        if len(cols)<3 or cols[0]>10*s: continue
+        gaps=np.flatnonzero(np.diff(cols)>16*s)
+        end=cols[gaps[0]] if len(gaps) else cols[-1]
+        ys=np.flatnonzero(mask[:,:end+1].any(1))
+        if len(ys)<6*s: continue
+        ink=ink[max(0,ys[0]-px(2)):ys[-1]+px(3),max(0,cols[0]-px(2)):end+px(3)]
+        contrast=np.percentile(ink,97)
+        if contrast<14: continue
+        crop=np.clip(255-ink*(235/contrast),0,255).astype('uint8')
+        crops.append(cv2.cvtColor(crop,cv2.COLOR_GRAY2BGR))
+        targets.append((i,name,marked))
+    previews=[]
+    if crops:
+        result,_=vision.engine().text_rec(crops,False)
+        for target,(text,score,*_) in zip(targets,result):
+            text=text.strip()
+            if score>=.72 and text and not re.search(r'草稿|Draft',text,re.I):
+                previews.append((*target,text))
+    return previews,unread
 
 
 def active(frame,g,right,s):

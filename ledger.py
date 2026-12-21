@@ -35,7 +35,7 @@ def parse_lines(text,source,author,stamp):
     for raw in text.splitlines():
         line=raw.strip()
         if not line: continue
-        if source=='窗口 OCR':
+        if source=='窗口 OCR' or source.startswith('列表摘要'):
             yield stamp,author,line
             continue
         header=re.fullmatch(r'(.{1,45}?)\s+('+STAMP+r')\s*[:：]?',line)
@@ -107,6 +107,9 @@ class Store:
             for t,a,line in parse_lines(text,source,author,stamp):
                 key=digest(json.dumps([t,a,line],ensure_ascii=False).encode())
                 tags,due=classify(line,chat['cat'])
+                if source=='窗口 OCR':
+                    n+=self.db.execute("""UPDATE entries SET source='窗口 OCR · 已核对同文摘要 · 采集时间'
+                        WHERE chat=? AND key=? AND source LIKE '列表摘要%'""",(i,key)).rowcount
                 n+=self.db.execute('INSERT OR IGNORE INTO entries(chat,stamp,author,body,tags,due,source,key) VALUES(?,?,?,?,?,?,?,?)',(i,t or now(),a or '待核对',line,tags,due,source if t else source+' · 采集时间',key)).rowcount
         return n
     def files(self,i):

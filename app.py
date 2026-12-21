@@ -50,6 +50,7 @@ class Desk:
         self.store=Store(home)
         self.current=None
         self.running=self.busy=False
+        self.unread=set()
         self.generation=0
         self.events=queue.Queue()
         self.scanned={}
@@ -145,7 +146,7 @@ class Desk:
         label(capture,'自动识别微信会话',15,INK,True).pack(anchor='w')
         for line in ['1   保持微信主窗口打开并显示会话列表。启动时自动识别可见名称。',
                      '2   点击左侧列表的分类即可修改。滚动微信列表后可点击「识别微信」补充。',
-                     '3   开始监控后定时更新列表，只采集标题唯一匹配的当前聊天可见消息。',
+                     '3   监控时采集列表摘要，● 表示疑似未读。打开对应聊天后自动补采可见正文。',
                      '未打开聊天也可识别列表。微信可以被遮挡，但请勿最小化。']:
             label(capture,line,10,MUTED).pack(anchor='w',pady=5)
         a=row(capture,pady=16)
@@ -258,7 +259,8 @@ class Desk:
         self.list.delete(*self.list.get_children())
         for c in self.store.db.execute('SELECT * FROM chats ORDER BY name'):
             if self.search.get().lower() in (c['name']+c['cat']).lower():
-                self.list.insert('','end',iid=str(c['id']),values=(c['name'],c['cat']))
+                mark='● ' if c['id'] in self.unread and c['cat']!=CATS[-1] else ''
+                self.list.insert('','end',iid=str(c['id']),values=(mark+c['name'],c['cat']))
         ids=self.list.get_children()
         if str(self.current) not in ids: self.current=int(ids[0]) if ids else None
         if self.current:
@@ -294,7 +296,8 @@ class Desk:
         if c and c['cat']!=CATS[-1]:
             for r in reversed(self.store.rows(self.current)):
                 if self.query.get().lower() in (r['body']+r['tags']+r['author']).lower():
-                    self.entries.insert('','end',iid=str(r['id']),values=('完成' if r['done'] else '·',r['stamp'],r['author'],r['tags'],r['due'],r['body']))
+                    state='摘要' if r['source'].startswith('列表摘要') else '·'
+                    self.entries.insert('','end',iid=str(r['id']),values=('完成' if r['done'] else state,r['stamp'],r['author'],r['tags'],r['due'],r['body']))
             for f in self.store.files(self.current):
                 self.assets.insert('','end',values=(f['stamp'],f['source'],Path(f['path']).name[13:]))
         for r in self.store.db.execute("""SELECT e.*,c.name FROM entries e JOIN chats c ON e.chat=c.id
@@ -626,6 +629,9 @@ class Desk:
             self.tabs.select(3)
             raise ValueError('请先绑定窗口区域或项目专用目录')
         self.running=not self.running
+        if not self.running:
+            self.unread.clear()
+            self.refresh()
         self.generation+=1
         self.toggle.config(text='暂停监控' if self.running else '开始监控')
         self.state.config(text='●  监控中' if self.running else '●  已暂停')
@@ -640,6 +646,7 @@ class Desk:
         configs=[]
         folders=[]
         discover=self.discover.get()
+        default=self.default.get()
         chats=[tuple(r) for r in self.store.db.execute('SELECT id,name,cat FROM chats')]
         allow_pics=self.pics.get()
         model=self.store.pref('model') if self.store.pref('filter')=='1' else ''
@@ -667,13 +674,14 @@ class Desk:
             finally: db.db.close()
             result=None
             names=[]
+            previews,unread=[],[]
             title=''
             msg='目录扫描完成'
             if (configs or discover) and gen==self.generation:
                 try:
                     frame=vision.grab()
                     if discover:
-                        names,title,box=autochat.scan(frame)
+                        names,title,box,previews,unread=autochat.monitor(frame,chats,default)
                         target=autochat.resolve(names,title,chats)
                         msg=f'可见会话 {len(names)} 个 · 当前聊天未匹配或已忽略'
                         if target and box and gen==self.generation:
@@ -695,14 +703,27 @@ class Desk:
                                     break
                             if self.reviewed[key]: result[2].append(pic)
                 except Exception as e: msg=str(e) if isinstance(e,RuntimeError) else type(e).__name__
-            return result,copied,warnings,msg,names,title,ai_failed
+            return result,copied,warnings,msg,names,title,ai_failed,previews,unread
         def finish(data):
-            result,copied,warnings,msg,names,title,ai_failed=data
+            result,copied,warnings,msg,names,title,ai_failed,previews,unread=data
             if gen!=self.generation: return
             added=autochat.sync(self.store,names,title)
-            if added:
+            index={vision.normalize(r['name']):r['id'] for r in self.store.db.execute("SELECT id,name FROM chats WHERE cat!='不监控'")}
+            marked={i or index.get(vision.normalize(name)) for i,name in unread}
+            marked.discard(None)
+            if added or marked!=self.unread:
+                self.unread=marked
                 self.refresh()
+            if added:
                 msg=f'新增或补全 {added} 个会话 · 下一轮自动匹配'
+            summaries=0
+            for i,name,badge,body in previews:
+                i=i or index.get(vision.normalize(name))
+                if not i: continue
+                source='列表摘要 · 未读标记' if badge else '列表摘要'
+                if self.store.ingest(i,body,source):
+                    summaries+=1
+                    copied.add(i)
             if self.generation==gen and result:
                 i,text,pics=result
                 count=self.store.ingest(i,text,'窗口 OCR')
@@ -712,7 +733,7 @@ class Desk:
             for i in copied: self.store.report(i)
             if copied: self.details()
             if ai_failed: msg+=' · 视觉模型失败，已跳过未审核图片'
-            self.status(f'{msg} · 更新会话 {len(copied)} · 目录异常 {warnings}')
+            self.status(f'疑似未读 {len(marked)} · 新摘要 {summaries} · {msg} · 目录异常 {warnings}')
         self.work(run,finish)
 
     def demo(self):
