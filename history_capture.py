@@ -5,6 +5,7 @@ import time
 
 import autochat
 import vision
+from chat_time import merge_page
 
 SYSTEM={'微信团队','公众号','服务号','订阅号','订阅号消息','折叠的群聊','新的朋友','视频号','微信支付'}
 
@@ -154,5 +155,5 @@ def collect(name,driver,steps=3,progress=lambda _:None):
     lines=[]
     for j,area in enumerate(reversed(pages),1):
         progress(f'正在识别历史消息 · {j} / {len(pages)} 帧')
-        lines.extend(vision.bubble_rows(area,scale))
+        merge_page(lines,vision.bubble_rows(area,scale))
     return list(dict.fromkeys(lines)),len(pages),status

@@ -117,9 +117,10 @@ def analyze(frame,configs):
     i,conf,allow=found[0]
     return messages(frame,i,conf['body'],allow)
 
-def bubble_rows(area,scale):
+def bubble_rows(area,scale,reference=None):
     """Combine adjacent OCR lines only when aligned within one message bubble."""
     import numpy as np
+    from chat_time import separator, LABEL
     rows=[]
     for text,score,points in recognize(area):
         if not text or score<.70: continue
@@ -132,15 +133,21 @@ def bubble_rows(area,scale):
         if lines and abs(y-lines[-1][0])<5:
             lines[-1][4].append((x,text))
             lines[-1][1]=min(x,lines[-1][1])
+            lines[-1][2]=max(r,lines[-1][2])
             lines[-1][3]=max(b,lines[-1][3])
         else:
             lines.append([y,x,r,b,[(x,text)]])
     result=[]
+    stamped=[]
+    stamp=None
     speaker=''
     last_bottom=last_left=-100
     for y,x,r,b,parts in lines:
         text=''.join(t for _,t in sorted(parts))
-        if re.fullmatch(r'(?:(?:昨天|今天|星期[一二三四五六日])\s*)?\d{1,2}[:：]\d{2}|昨天|今天|以下为新消息',text):
+        center=abs((x+r)/2-area.shape[1]/(2*scale))<30
+        compact=re.sub(r'\s','',text).replace('：',':')
+        if center and (LABEL.fullmatch(compact) or compact in ('昨天','今天','以下为新消息','前天')):
+            stamp=separator(text,reference)
             speaker=''
             last_bottom=-100
             continue
@@ -151,8 +158,9 @@ def bubble_rows(area,scale):
             last_bottom=b
             last_left=x
             continue
+        before=len(result)
         if speaker:
-            if 70<=x<=84 and 0<=y-last_bottom<=25:
+            if 68<=x<=86 and 0<=y-last_bottom<=25:
                 result.append((speaker,text))
             elif x>=70:
                 result.append(('',text))
@@ -162,8 +170,9 @@ def bubble_rows(area,scale):
             result[-1]=(who,previous+text)
         else:
             result.append(('',text))
+        if len(result)>before: stamped.append(stamp)
         last_bottom,last_left=b,x
-    return result
+    return [(*item,t) if t else item for item,t in zip(result,stamped)]
 
 
 def messages(frame,i,box,allow,scale=None):

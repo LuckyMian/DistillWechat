@@ -131,8 +131,8 @@ class Desk:
         ttk.Entry(actions,textvariable=self.query,width=17).pack(side='right',ipady=4)
         label(actions,'搜索 ',9,MUTED).pack(side='right')
         self.query.trace_add('write',lambda *_:self.details())
-        label(log,'双击查看或修正发言人、时间和内容。没有原始时间的记录使用采集时间。',9,MUTED).pack(anchor='w',pady=(0,8))
-        self.entries=table(log,[('状态',58),('时间',143),('发言人',94),('分类',100),('时间线索',104),('内容',220)])
+        label(log,'从上到下按聊天顺序显示。「分组」为微信时间线索，「采」为采集时间。双击可核对。',9,MUTED).pack(anchor='w',pady=(0,8))
+        self.entries=table(log,[('状态',58),('时间',166),('发言人',94),('分类',100),('时间线索',104),('内容',220)])
         self.entries.bind('<Double-1>',self.view)
         actions=row(tasks,pady=(0,12))
         button(actions,'完成所选',self.done,True)
@@ -300,15 +300,25 @@ class Desk:
         self.title.config(text=c['name'][:13] if c else '等待识别微信')
         self.cat.set(c['cat'] if c else '')
         self.cat.config(state='readonly' if c else 'disabled')
+        selected=self.entries.selection()
+        view=self.entries.yview()
         for t in [self.entries,self.tasks,self.assets]: t.delete(*t.get_children())
         self.bound.config(text='自动识别已启用 · 无需框选' if self.discover.get() else
                           ('已手动绑定' if c and c['config'] else '手动模式 · 未绑定'))
         self.watchnote.config(text='仅项目群可归档。监控时会复制专用目录内已有及新增的支持文件，请勿选择混合目录。\n'+(c['folder'] if c and c['folder'] else '未绑定目录'))
         if c and c['cat']!=CATS[-1]:
-            for r in reversed(self.store.rows(self.current)):
+            for r in self.store.rows(self.current):
                 if self.query.get().lower() in (r['body']+r['tags']+r['author']).lower():
-                    state='摘要' if r['source'].startswith('列表摘要') else '·'
-                    self.entries.insert('','end',iid=str(r['id']),values=('完成' if r['done'] else state,r['stamp'],r['author'],r['tags'],r['due'],r['body']))
+                    state='摘要' if r['source'].startswith('列表摘要') else '分组' if '微信分组时间' in r['source'] else '·'
+                    stamp=('采 ' if '采集时间' in r['source'] else '')+r['stamp']
+                    self.entries.insert('','end',iid=str(r['id']),values=('完成' if r['done'] else state,stamp,r['author'],r['tags'],r['due'],r['body']))
+            if selected and self.entries.exists(selected[0]):
+                self.entries.selection_set(selected[0])
+                self.entries.see(selected[0])
+            elif view and view[-1]<.999:
+                self.entries.yview_moveto(view[0])
+            elif self.entries.get_children():
+                self.entries.see(self.entries.get_children()[-1])
             for f in self.store.files(self.current):
                 self.assets.insert('','end',values=(f['stamp'],f['source'],Path(f['path']).name[13:]))
         for r in self.store.db.execute("""SELECT e.*,c.name FROM entries e JOIN chats c ON e.chat=c.id
@@ -413,7 +423,7 @@ class Desk:
             vals=[f.get().strip() for f in fields]
             if not vals[-1]: raise ValueError('正文不能为空')
             with self.store.db:
-                self.store.db.execute("UPDATE entries SET author=?,stamp=?,due=?,body=?,tags=?,source='人工核对' WHERE id=?",(*vals,tag.get(),r['id']))
+                self.store.db.execute("UPDATE entries SET author=?,stamp=?,due=?,body=?,tags=?,source='人工核对',display_order=NULL WHERE id=?",(*vals,tag.get(),r['id']))
             self.generation+=1
             self.store.set('summary'+str(r['chat']),'')
             self.store.report(r['chat'])

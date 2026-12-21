@@ -291,3 +291,53 @@ class TestStore(unittest.TestCase):
                 self.assertFalse(hc.idle())
             with patch('win32api.GetLastInputInfo',return_value=11000):
                 self.assertFalse(hc.idle())
+
+    def test_wechat_times(self):
+        from datetime import datetime
+        from chat_time import separator
+        ref=datetime(2026,12,21,16,39)
+        for label,stamp in [
+                ('昨天 22:43','2026-12-20 22:43'),('15：45','2026-12-21 15:45'),
+                ('星期五 9:30','2026-12-18 09:30'),('2025年12月10日 下午3:30','2025-12-10 15:30'),
+                ('12月30日 12:45','2025-12-30 12:45'),('75:20',None),('今天开会',None)]:
+            self.assertEqual(separator(label,ref),stamp)
+
+    def test_chronology(self):
+        import numpy as np
+        from datetime import datetime
+        def token(text,x,y):
+            return text,.98,[(x,y),(x+60,y),(x+60,y+14),(x,y+14)]
+        tokens=[token('昨天 22:43',250,10),token('第一条',75,45),token('第二条',75,95),
+                token('第三条',75,145),token('15:45',250,195),token('第四条',75,240)]
+        with patch('vision.recognize',return_value=tokens):
+            rows=vision.bubble_rows(np.zeros((310,560,3)),1,datetime(2026,12,21,16,39))
+        i=self.s.add('聊天')
+        for row in reversed(rows):
+            self.s.ingest(i,[row[:2]],'窗口 OCR')
+        self.assertEqual(self.s.ingest(i,rows,'窗口 OCR'),4)
+        data=self.s.rows(i)
+        self.assertEqual([r['body'] for r in data],[item[1] for item in rows])
+        self.assertEqual([r['stamp'] for r in data],['2026-12-20 22:43']*3+['2026-12-21 15:45'])
+        self.assertEqual(self.s.ingest(i,rows,'窗口 OCR'),0)
+        self.assertEqual(self.s.ingest(i,[r[:2] for r in rows],'窗口 OCR'),0)
+        self.assertEqual(len(self.s.rows(i)),4)
+
+    def test_overlap_and_repeated_text(self):
+        from chat_time import merge_page
+        a='2026-12-20 22:43'
+        b='2026-12-21 15:45'
+        rows=[('小林','第一条',a),('小林','第二条',a)]
+        merge_page(rows,[('小林','第二条'),('小林','第三条'),('小林','第一条',b)])
+        self.assertEqual(rows[2],('小林','第三条',a))
+        i=self.s.add('翻页')
+        self.s.ingest(i,rows[1:],'窗口 OCR')
+        self.s.ingest(i,rows[:2],'窗口 OCR')
+        self.assertEqual([r['body'] for r in self.s.rows(i)],['第一条','第二条','第三条','第一条'])
+
+    def test_undated_before_separator(self):
+        i=self.s.add('没有分隔时间')
+        self.s.ingest(i,[('小林','后文','2026-01-10 12:43')],'窗口 OCR')
+        self.s.ingest(i,[('小林','前文'),('小林','后文','2026-01-10 12:43')],'窗口 OCR')
+        data=self.s.rows(i)
+        self.assertEqual(data[0]['body'],'前文')
+        self.assertIn('采集时间',data[0]['source'])

@@ -32,8 +32,8 @@ STAMP=r'\d{4}[-/]\d\d?[-/]\d\d?\s+\d\d?:\d\d(?::\d\d)?'
 def parse_lines(text,source,author,stamp):
     """Support timestamp-first lines and copied sender/time header blocks."""
     if source=='窗口 OCR' and isinstance(text,list):
-        for speaker,body in text:
-            if body.strip(): yield stamp,speaker,body.strip()
+        for speaker,body,*group in text:
+            if body.strip(): yield group[0] if group else stamp,speaker,body.strip()
         return
     pending=None
     for raw in text.splitlines():
@@ -81,6 +81,8 @@ class Store:
         CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY,chat INTEGER,stamp TEXT,path TEXT,source TEXT,key TEXT,UNIQUE(chat,key));
         CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,v TEXT);
         """)
+        if 'display_order' not in {r[1] for r in self.db.execute('PRAGMA table_info(entries)')}:
+            with self.db: self.db.execute('ALTER TABLE entries ADD COLUMN display_order REAL')
     def pref(self,k,default=''):
         row=self.db.execute('SELECT v FROM prefs WHERE k=?',(k,)).fetchone()
         return row[0] if row else default
@@ -102,32 +104,79 @@ class Store:
                     if row['source']=='人工核对': continue
                     self.db.execute('UPDATE entries SET tags=?,due=? WHERE id=?',(*classify(row['body'],cat),row['id']))
     def rows(self,i):
-        return self.db.execute('SELECT * FROM entries WHERE chat=? ORDER BY stamp,id',(i,)).fetchall()
+        return self.db.execute('''SELECT * FROM entries WHERE chat=?
+            ORDER BY COALESCE(display_order,unixepoch(stamp)),stamp,id''',(i,)).fetchall()
+
+    def window_entry(self,i,t,a,line,key,tags,due):
+        who=a or '待核对'
+        old=self.db.execute('SELECT * FROM entries WHERE chat=? AND key=?',(i,key)).fetchone()
+        if not old:
+            old=self.db.execute("""SELECT * FROM entries WHERE chat=? AND
+                ((source LIKE '窗口 OCR%' AND body=? AND author=? AND (?='' OR source LIKE '%采集时间%'))
+                OR (source LIKE '列表摘要%' AND body IN (?,?,?)))
+                ORDER BY stamp DESC,id DESC LIMIT 1""",(i,line,who,t,line,a+'：'+line,a+':'+line)).fetchone()
+        if old and (not old['source'].startswith(('窗口 OCR','列表摘要')) or
+                    (old['source'].startswith('窗口 OCR') and (not t or '采集时间' not in old['source']))):
+            return old['id'],False
+        source='窗口 OCR · 微信分组时间' if t else '窗口 OCR · 采集时间'
+        stamp=t or (old['stamp'] if old else now())
+        if old:
+            self.db.execute("""UPDATE entries SET stamp=?,author=?,body=?,tags=?,due=?,source=?,key=?,
+                display_order=NULL WHERE id=?""",(stamp,who,line,tags,due,source,key,old['id']))
+            return old['id'],True
+        row=self.db.execute('INSERT INTO entries(chat,stamp,author,body,tags,due,source,key) VALUES(?,?,?,?,?,?,?,?)',
+                            (i,stamp,who,line,tags,due,source,key))
+        return row.lastrowid,True
+
+    def order_batch(self,batch):
+        # Fractions only define display order. Never show them as observed times.
+        from itertools import groupby
+        for t,group in groupby(batch,key=lambda item:item[0]):
+            block=list(group)
+            if t:
+                base=self.db.execute('SELECT unixepoch(?)',(t,)).fetchone()[0]
+                if base is None: continue
+                anchors=[(-1,base)]
+                for k,(_,rowid,changed) in enumerate(block):
+                    if changed: continue
+                    pos=self.db.execute('SELECT display_order FROM entries WHERE id=?',(rowid,)).fetchone()[0]
+                    if pos and anchors[-1][1]<pos<base+1: anchors.append((k,pos))
+                anchors.append((len(block),base+1))
+                for (lo,start),(hi,end) in zip(anchors,anchors[1:]):
+                    for k in range(lo+1,hi):
+                        pos=start+(end-start)*(k-lo)/(hi-lo)
+                        self.db.execute("UPDATE entries SET display_order=? WHERE id=? AND source LIKE '%微信分组时间'",
+                                        (pos,block[k][1]))
+        # An undated bubble immediately above a known message belongs before it,
+        # even when it was discovered later by scrolling up.
+        right=None
+        for t,rowid,changed in reversed(batch):
+            row=self.db.execute('SELECT COALESCE(display_order,unixepoch(stamp)),source FROM entries WHERE id=?',(rowid,)).fetchone()
+            if not row or row[0] is None: continue
+            if not t and right is not None and row[0]>=right and '采集时间' in row[1]:
+                right-=.001
+                self.db.execute('UPDATE entries SET display_order=? WHERE id=?',(right,rowid))
+            else: right=row[0]
     def ingest(self,i,text,source='手动',author='',stamp=''):
         chat=self.chat(i)
         if chat['cat']==CATS[-1]: return 0
         n=0
+        batch=[]
         with self.db:
             for t,a,line in parse_lines(text,source,author,stamp):
                 key=digest(json.dumps([t,a,line],ensure_ascii=False).encode())
                 tags,due=classify(line,chat['cat'])
                 if source=='窗口 OCR':
-                    if a:
-                        # Only merge an exact sidebar variant, never two different known speakers.
-                        old=self.db.execute("""SELECT id FROM entries WHERE chat=? AND source LIKE '列表摘要%'
-                            AND body IN (?,?,?) LIMIT 1""",(i,line,a+'：'+line,a+':'+line)).fetchone()
-                        if old and not self.db.execute('SELECT 1 FROM entries WHERE chat=? AND key=?',(i,key)).fetchone():
-                            self.db.execute("""UPDATE entries SET author=?,body=?,tags=?,due=?,key=?,
-                                source='窗口 OCR · 已核对同文摘要 · 采集时间' WHERE id=?""",(a,line,tags,due,key,old[0]))
-                            n+=1
-                            continue
-                    n+=self.db.execute("""UPDATE entries SET source='窗口 OCR · 已核对同文摘要 · 采集时间'
-                        WHERE chat=? AND key=? AND source LIKE '列表摘要%'""",(i,key)).rowcount
+                    rowid,changed=self.window_entry(i,t,a,line,key,tags,due)
+                    batch.append((t,rowid,changed))
+                    n+=int(changed)
+                    continue
                 elif source.startswith('列表摘要') and self.db.execute("""SELECT 1 FROM entries
                     WHERE chat=? AND source LIKE '窗口 OCR%' AND (body=? OR author||'：'||body=? OR author||':'||body=?) LIMIT 1""",
                     (i,line,line,line)).fetchone():
                     continue
                 n+=self.db.execute('INSERT OR IGNORE INTO entries(chat,stamp,author,body,tags,due,source,key) VALUES(?,?,?,?,?,?,?,?)',(i,t or now(),a or '待核对',line,tags,due,source if t else source+' · 采集时间',key)).rowcount
+            if batch and n: self.order_batch(batch)
         return n
     def files(self,i):
         return self.db.execute('SELECT * FROM assets WHERE chat=? ORDER BY id DESC',(i,)).fetchall()
