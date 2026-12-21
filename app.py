@@ -51,6 +51,7 @@ class Desk:
         self.store=Store(home)
         self.current=None
         self.running=self.busy=False
+        self.capture=None
         self.unread=set()
         self.visited=set()
         self.requested=None
@@ -196,7 +197,7 @@ class Desk:
         self.ai_text.pack(fill='both',expand=True,pady=8)
         a=row(debug,pady=(0,10))
         button(a,'检测微信窗口',lambda:self.work(vision.find,lambda _:self.status('已核验微信进程、窗口类和句柄')),True)
-        button(a,'单帧统计',lambda:self.work(frame_stats,self.status))
+        button(a,'单帧统计',lambda:self.work(lambda:frame_stats(self.capture),self.status))
         button(a,'离线自检',lambda:self.work(selftest,self.status))
         button(a,'打开数据目录',lambda:os.startfile(self.store.home))
         button(a,'载入示例',self.demo)
@@ -517,7 +518,7 @@ class Desk:
             self.status('正在识别，请稍候')
             return
         def scan():
-            try: return autochat.scan(vision.grab())
+            try: return autochat.scan(vision.grab(self.capture))
             except Exception as e: return str(e) if isinstance(e,RuntimeError) else type(e).__name__
         def finish(data):
             if isinstance(data,str):
@@ -653,6 +654,11 @@ class Desk:
             self.tabs.select(3)
             raise ValueError('请先绑定窗口区域或项目专用目录')
         self.running=not self.running
+        if self.running:
+            self.capture=vision.PersistentCapture()
+        else:
+            session,self.capture=self.capture,None
+            if session: threading.Thread(target=session.close,daemon=True).start()
         if not self.running:
             self.requested=None
             self.unread.clear()
@@ -681,12 +687,19 @@ class Desk:
         name=chat['name']
         gen=self.generation
         steps=max(0,min(24,int(self.depth.get())))
+        session=self.capture
         self.visited.add(i)
         def update(text):
             self.history_progress.put((gen,text))
         def run():
             if automatic and not history.idle(): raise RuntimeError('用户正在操作，跳过补采')
-            return history.collect(name,history.Driver(lambda:self.generation==gen,automatic),steps,update)
+            stream=session or vision.PersistentCapture()
+            try:
+                driver=history.Driver(lambda:self.generation==gen,automatic)
+                driver.capture=stream
+                return history.collect(name,driver,steps,update)
+            finally:
+                if session is None: stream.close()
         def finish(data):
             if gen!=self.generation: return
             text,pages,state=data
@@ -712,6 +725,7 @@ class Desk:
         configs=[]
         folders=[]
         discover=self.discover.get()
+        session=self.capture
         default=self.default.get()
         chats=[tuple(r) for r in self.store.db.execute('SELECT id,name,cat FROM chats')]
         allow_pics=self.pics.get()
@@ -745,7 +759,7 @@ class Desk:
             msg='目录扫描完成'
             if (configs or discover) and gen==self.generation:
                 try:
-                    frame=vision.grab()
+                    frame=vision.grab(session)
                     if discover:
                         names,title,box,previews,unread=autochat.monitor(frame,chats,default)
                         target=autochat.resolve(names,title,chats)
@@ -827,8 +841,8 @@ DEMO=[
     ('示例 · 小林',CATS[2],'2026-12-20 15:20 小林：明天下午3点开会讨论预算\n2026-12-20 16:40 小林：请在周五18:00前发我报价单'),
     ('示例 · 读书群',CATS[3],'')]
 
-def frame_stats():
-    frame=vision.grab()
+def frame_stats(session=None):
+    frame=vision.grab(session)
     h,w=frame.shape[:2]
     return f'有效帧 {w} × {h} · 标准差 {frame.std():.2f}'
 
@@ -883,7 +897,17 @@ def main():
                 assert len(app.tasks.get_children())>=3
                 app.store.db.close()
                 root.destroy()
-            if '--frame' in sys.argv: result+=' / '+frame_stats()
+            if '--frame' in sys.argv:
+                stream=vision.PersistentCapture()
+                try:
+                    result+=' / '+frame_stats(stream)
+                    proc=stream.child
+                    time.sleep(1)
+                    stream.read()
+                    assert proc is stream.child
+                finally: stream.close()
+                assert not proc.is_alive()
+                result+=' / 常驻复用与释放 OK'
             dest.write_text(result+' / GUI OK',encoding='utf8')
         except Exception: dest.write_text(traceback.format_exc(),encoding='utf8')
         return
@@ -895,6 +919,9 @@ def main():
         home=legacy
     desk=Desk(root,home)
     root.after(600,lambda:desk.scan_list(startup=True))
-    root.mainloop()
+    try: root.mainloop()
+    finally:
+        desk.generation+=1
+        if desk.capture: desk.capture.close()
 
 if __name__=='__main__': main()

@@ -341,3 +341,34 @@ class TestStore(unittest.TestCase):
         data=self.s.rows(i)
         self.assertEqual(data[0]['body'],'前文')
         self.assertIn('采集时间',data[0]['source'])
+
+    def test_resident_session(self):
+        from unittest.mock import Mock
+        import numpy as np
+        stream=vision.PersistentCapture()
+        parent,worker,proc=Mock(),Mock(),Mock()
+        f=np.arange(60,dtype='uint8').reshape(4,5,3)
+        parent.recv.side_effect=[(1,f),(1,f),(2,f+1)]
+        proc.is_alive.side_effect=[True,True,True,False]
+        with patch('vision.find',return_value=(1,2)),patch('vision.mp.Pipe',return_value=(parent,worker)),patch('vision.mp.Process',return_value=proc) as spawn:
+            self.assertTrue(np.array_equal(vision.grab(stream),f))
+            self.assertTrue(np.array_equal(vision.grab(stream),f))
+            self.assertTrue(np.array_equal(vision.grab(stream),f+1))
+            self.assertEqual(stream.serial,2)
+            stream.close()
+            stream.close()
+            spawn.assert_called_once()
+            parent.send.assert_called_with('stop')
+            proc.kill.assert_not_called()
+            with self.assertRaises(RuntimeError): stream.read()
+
+    def test_capture_failed_session_cleanup(self):
+        from unittest.mock import Mock
+        stream=vision.PersistentCapture()
+        proc=stream.child=Mock()
+        conn=stream.pipe=Mock()
+        conn.poll.return_value=False
+        with self.assertRaises(RuntimeError): stream.read()
+        self.assertIsNone(stream.child)
+        proc.kill.assert_called_once()
+        conn.close.assert_called_once()

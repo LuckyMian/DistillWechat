@@ -1,4 +1,5 @@
 import ctypes, re, time, multiprocessing as mp
+import threading
 from functools import lru_cache
 
 def find():
@@ -39,7 +40,97 @@ def grab_child(pipe):
         pipe.send(str(e) if type(e)==RuntimeError else type(e).__name__)
     finally: pipe.close()
 
-def grab():
+def stream_child(pipe):
+    """Hold one WGC session. Keep only the most recent owned frame."""
+    session=None
+    try:
+        ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        from windows_capture import WindowsCapture
+        target=find()
+        cap=WindowsCapture(window_hwnd=target[0],cursor_capture=False)
+        ready=threading.Event()
+        latest=None
+        serial=0
+        @cap.event
+        def on_frame_arrived(frame,control):
+            nonlocal latest,serial
+            serial+=1
+            latest=(serial,frame.frame_buffer[:,:,:3].copy())
+            ready.set()
+        @cap.event
+        def on_closed():
+            ready.set()
+        session=cap.start_free_threaded()
+        while not session.is_finished():
+            if not pipe.poll(.4):
+                if find()!=target: break
+                continue
+            if pipe.recv()!='read': break
+            if not ready.wait(5) or latest is None or session.is_finished() or find()!=target:
+                raise RuntimeError('微信捕获中断')
+            pipe.send(latest)
+    except (EOFError,BrokenPipeError):
+        pass
+    except Exception as e:
+        try: pipe.send(str(e) if type(e)==RuntimeError else type(e).__name__)
+        except OSError: pass
+    finally:
+        pipe.close()
+        if session is not None and not session.is_finished(): session.stop()
+
+
+class PersistentCapture:
+    def __init__(self):
+        self.child=self.pipe=None
+        self.closed=False
+        self.serial=0
+        self.lock=threading.Lock()
+
+    def _stop(self):
+        if self.child is None: return
+        try:
+            if self.child.is_alive():
+                try: self.pipe.send('stop')
+                except OSError: pass
+            self.child.join(.8)
+            if self.child.is_alive():
+                self.child.kill()
+                self.child.join()
+        finally:
+            self.pipe.close()
+            self.child=self.pipe=None
+
+    def read(self):
+        with self.lock:
+            if self.closed: raise RuntimeError('已停止采集')
+            if self.child is None or not self.child.is_alive():
+                self._stop()
+                find()
+                parent,worker=mp.Pipe()
+                child=mp.Process(target=stream_child,args=(worker,),daemon=True)
+                try: child.start()
+                finally: worker.close()
+                self.pipe,self.child=parent,child
+            try:
+                self.pipe.send('read')
+                if not self.pipe.poll(9): raise RuntimeError('等待微信画面超时')
+                data=self.pipe.recv()
+                if isinstance(data,str): raise RuntimeError(data)
+                self.serial,frame=data
+            except (EOFError,OSError,RuntimeError) as e:
+                self._stop()
+                if isinstance(e,RuntimeError): raise
+                raise RuntimeError('微信窗口已变化，下轮重新连接') from e
+            if frame.std()<2: raise RuntimeError('空白画面')
+            return frame
+
+    def close(self):
+        self.closed=True
+        with self.lock: self._stop()
+
+
+def grab(session=None):
+    if session is not None: return session.read()
     rx,tx=mp.Pipe(False)
     child=mp.Process(target=grab_child,args=(tx,),daemon=True)
     child.start()

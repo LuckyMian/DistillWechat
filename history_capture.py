@@ -53,6 +53,7 @@ class Driver:
         self.input=win32api.GetLastInputInfo()
         self.valid=valid
         self.automatic=automatic
+        self.capture=None
 
     def check(self):
         import win32api,win32gui
@@ -65,7 +66,7 @@ class Driver:
 
     def grab(self):
         self.check()
-        frame=vision.grab()
+        frame=vision.grab(self.capture)
         self.check()
         return frame
 

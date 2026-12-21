@@ -31,7 +31,7 @@ def run():
         root.report_callback_exception=lambda t,e,b:errors.append(repr(e))
         desk.toggle.invoke()
         captures=0
-        def fake():
+        def fake(session=None):
             nonlocal captures
             captures+=1
             title=['模拟项目','模拟项目','模拟忽略','其他会话','其他会话','模拟项目'][captures%6]
