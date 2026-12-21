@@ -38,8 +38,11 @@ def separator(text,reference=None):
 
 
 def _same_boundary(a,b,anchored):
-    if a[0]!=b[0] or (len(a)==len(b)==3 and a[2]!=b[2]):
+    if len(a)==len(b)==3 and a[2]!=b[2]:
         return False
+    if a[0]!=b[0]:
+        # The first bubble in a viewport may have lost its name above the crop.
+        return anchored and not (a[0] and b[0]) and a[1]==b[1]
     if a[1]==b[1]:
         return True
     # Tolerate typography only next to an exact match. Never discard
@@ -58,7 +61,7 @@ def merge_page(history,page):
         pairs=list(zip(history[-size:],page[:size]))
         anchored=any(a[:2]==b[:2] for a,b in pairs)
         if all(_same_boundary(a,b,anchored) for a,b in pairs):
-            history[-size:]=[a if len(a)==3 else b for a,b in pairs]
+            history[-size:]=[(a[0] or b[0],a[1],*(a[2:] or b[2:])) for a,b in pairs]
             page=page[size:]
             if len(history[-1])==3:
                 inherited=history[-1][2]

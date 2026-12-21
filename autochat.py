@@ -87,21 +87,29 @@ def physical(points,s):
     return int(round(points*s))
 
 
-def scan(frame):
+def session_rows(info,live):
+    rows=labels(*info,positions=True)
+    if live and any(n.endswith('…') for n,_ in rows):
+        import wx_access
+        return wx_access.expand(rows,wx_access.sessions())
+    return rows
+
+
+def scan(frame,*,live=False):
     info=layout(frame)
     if not info: return [],'',None
     g,left,right,s,starts=info
-    names=labels(*info)
+    names=[name for name,_ in session_rows(info,live)]
     title,box=active(frame,g,right,s)
     if folded(title): title,box='',None
     return visible_names(names,title,box),title,box
 
 
-def monitor(frame,chats,default):
+def monitor(frame,chats,default,*,live=False):
     info=layout(frame)
     if not info: return [],'',None,[],[]
     g,left,right,s,_=info
-    rows=labels(*info,positions=True)
+    rows=session_rows(info,live)
     names=[name for name,_ in rows]
     title,box=active(frame,g,right,s)
     if folded(title): title,box='',None
@@ -155,7 +163,7 @@ def sidebar(frame,info,rows,title,chats,default):
     return previews,unread
 
 
-def active(frame,g,right,s):
+def _raw_active(frame,g,right,s):
     import numpy as np
     h,w=g.shape
     # Require a separator below the header AND a separator above the editor.
@@ -180,9 +188,29 @@ def active(frame,g,right,s):
         if score<.82: return '',None
         parts.append(text)
         last=max(p[0] for p in box)
-    title=re.sub(r'\(\d+\)$','',vision.normalize(''.join(parts)))
+    return vision.normalize(''.join(parts)),(right+physical(6,s),top+2,w-physical(12,s),min(editors)-2) if editors else None
+
+
+MEMBER_COUNT=re.compile(r'\(\d+\)$')
+
+
+def active(frame,g,right,s):
+    raw,box=_raw_active(frame,g,right,s)
+    title=MEMBER_COUNT.sub('',raw)
     if not title or title.endswith(('…','..')): return '',None
-    return title, (right+physical(6,s),top+2,w-physical(12,s),min(editors)-2) if editors else None
+    return title,box
+
+
+def is_group_frame(frame):
+    """Use the original title before active() strips the WeChat member count."""
+    info=layout(frame)
+    if not info: return None
+    gray,_,right,scale,_=info
+    raw,box=_raw_active(frame,gray,right,scale)
+    if not raw or not box: return None
+    if MEMBER_COUNT.search(raw): return True
+    if raw.endswith(('…','..')) or re.search(r'\(\d+$|\d+\)$',raw): return None
+    return False
 
 
 def matches(name,title):
@@ -204,13 +232,18 @@ def sync(store,names,title=''):
     if folded(title): title=''
     seen={vision.normalize(r['name']):r['id'] for r in store.db.execute('SELECT id,name FROM chats')}
     added=0
-    if title and title not in seen and sum(matches(n,title) for n in names)==1:
-        prefixes=[key for key in seen if matches(key,title)]
+    full=[vision.normalize(n) for n in names if not n.endswith('…')]
+    if title and title not in full and any(matches(n,title) for n in names):
+        full.append(title)
+    for name in full:
+        if name in seen or sum(matches(n,name) for n in names)!=1: continue
+        prefixes=[key for key in seen if matches(key,name)]
         if len(prefixes)==1:
             old=prefixes[0]
+            if sum(matches(old,n) for n in full)!=1: continue
             with store.db:
-                store.db.execute('UPDATE chats SET name=? WHERE id=?',(title,seen[old]))
-            seen[title]=seen.pop(old)
+                store.db.execute('UPDATE chats SET name=? WHERE id=?',(name,seen[old]))
+            seen[name]=seen.pop(old)
             added+=1
     for name in names:
         key=vision.normalize(name)

@@ -522,7 +522,8 @@ class TestStore(unittest.TestCase):
         desk=Desk(root,self.home/'navigation')
         try:
             desk.demo()
-            self.assertEqual(desk.tabs.count(),6)
+            self.assertEqual(desk.tabs.count(),7)
+            self.assertIn('个人任务',desk.tabs.tabText(6))
             desk.search.setText('小林')
             self.assertEqual(desk.list.topLevelItemCount(),1)
             self.assertIn('小林',desk.title.text())

@@ -132,6 +132,16 @@ def vertical_overlap(before, after):
 def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
     """Check the full title on every page before reading any message text."""
     import numpy as np
+    import wx_access
+    live=type(driver) is Driver
+    def destination(layout,target):
+        if live and any(n.endswith('…') for n,_ in layout[0]):
+            layout=(wx_access.expand(layout[0],wx_access.sessions()),*layout[1:])
+        return point(layout,target)
+    def unchanged(a,b):
+        # A transient scrollbar alone is not a new page.
+        diff=np.abs(a[::3,:-12:3].astype('int16')-b[::3,:-12:3])
+        return (diff>24).mean()<.001
     key=vision.normalize(name)
     frame=driver.grab()
     layout=visible(frame)
@@ -139,7 +149,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
     if not key or key.endswith('…') or key in SYSTEM or autochat.folded(key):
         raise RuntimeError('会话名称不完整或属于系统入口')
     if original!=key:
-        target=point(layout,key)
+        target=destination(layout,key)
         if not target: raise RuntimeError('目标会话不在可见列表或名称有歧义')
         driver.send(frame,target)
         frame=driver.grab()
@@ -148,13 +158,21 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
         raise RuntimeError('未能确认目标标题与输入区，已跳过')
     if sum(autochat.matches(n,key) for n,_ in layout[0])>1:
         raise RuntimeError('存在同名聊天，已跳过')
+    if live:
+        driver.is_group=autochat.is_group_frame(frame)
     if newest:
-        x,y,r,b=layout[2]
-        driver.send(frame,((x+r)//2,(y+b)//2),-120*12)
-        frame=driver.grab()
-        layout=visible(frame)
-        if layout[1]!=key or not layout[2]:
-            raise RuntimeError('新消息定位后标题变化，跳过正文')
+        box=layout[2]
+        x,y,r,b=box
+        for _ in range(12):
+            previous=frame[y:b,x:r]
+            driver.send(frame,((x+r)//2,(y+b)//2),-120*12)
+            frame=driver.grab()
+            layout=visible(frame)
+            if layout[1]!=key or layout[2]!=box:
+                raise RuntimeError('新消息定位后标题或布局变化，跳过正文')
+            if unchanged(previous,frame[y:b,x:r]): break
+        else:
+            raise RuntimeError('仍未到达最新消息，稍后重试')
     pages=[]
     steps=min(max(int(steps),0),24)
     scale=layout[4]
@@ -168,7 +186,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
             box=layout[2]
             x,y,r,b=box
             area=frame[y:b,x:r]
-            pages.append(area.copy())
+            pages.append((area.copy(),wx_access.messages(key) if live else []))
             progress(f'采集正文 · 已核验 {len(pages)} / {steps+1} 帧')
             if step==steps: break
             if (len(pages)+1)*area.nbytes>192*1024**2:
@@ -182,8 +200,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
                 status='标题或布局改变，已停止'
                 break
             candidate=frame[y:b,x:r]
-            diff=np.abs(candidate[::3,::3].astype('int16')-area[::3,::3])
-            if (diff>24).mean()<.001: break
+            if unchanged(candidate,area): break
             offset+=ticks
             ratio=vertical_overlap(area,candidate)
             if ticks==2 and (ratio is None or ratio<.25):
@@ -201,6 +218,9 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
                     status='纠偏时标题或布局改变，已停止'
                     break
                 candidate=frame[y:b,x:r]
+                if unchanged(candidate,area):
+                    offset-=1
+                    break
                 ratio=vertical_overlap(area,candidate)
             if ratio is None:
                 uncertain+=1
@@ -224,7 +244,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
                 if not offset:
                     frame=driver.grab()
                     layout=visible(frame)
-                previous=point(layout,original)
+                previous=destination(layout,original)
                 if layout[1]==key and previous:
                     driver.send(frame,previous)
                 else: status='原会话不在可见列表，停留在目标聊天'
@@ -232,14 +252,15 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
         if not pages: raise
         status='操作中断，保留已核验画面'
     lines=[]
-    for j,area in enumerate(reversed(pages),1):
+    for j,(area,texts) in enumerate(reversed(pages),1):
         progress(f'正在识别历史消息 · {j} / {len(pages)} 帧')
         clips=[]
         if media is not None:
             from chat_media import extract
             clips=extract(area,scale)
             for clip in clips: media.setdefault(clip.marker,clip)
-        merge_page(lines,vision.bubble_rows(area,scale,media=clips))
+        rows=vision.bubble_rows(area,scale,media=clips)
+        merge_page(lines,wx_access.restore_quotes(rows,texts) if texts else rows)
     if uncertain: status+=f' · {uncertain} 处重叠待核对'
     if corrections: status+=f' · 纠偏 {corrections} 次'
     return lines,len(pages),status

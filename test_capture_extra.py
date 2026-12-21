@@ -37,3 +37,71 @@ class CaptureExtra(unittest.TestCase):
         self.assertEqual(read.call_count,2)
         self.assertIn('标题',status)
         self.assertEqual(driver.send.call_count,3)
+
+    def test_three_windows_and_quoted_reply(self):
+        import autochat
+        from sample_ui import synthetic
+        for title,dark in [('模拟项目',False),('其他会话',True),('模拟忽略',False)]:
+            frame=synthetic(title+'(17)','已改',dark)
+            driver=object.__new__(hc.Driver)
+            driver.grab=Mock(return_value=frame)
+            driver.send=Mock()
+            with patch('wx_access.messages',return_value=['已改 引用 小林 的消息 : 修复返回位置']) as access:
+                rows,count,_=hc.collect(title,driver,0)
+            self.assertEqual(count,1)
+            self.assertIn('修复返回位置',rows[0][1])
+            access.assert_called_once_with(title)
+            self.assertIs(driver.is_group,True)
+            driver.send.assert_not_called()
+
+    def test_full_name_preserves_category(self):
+        import tempfile,autochat
+        from ledger import Store
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(tmp)
+            try:
+                chat=store.add('项目测试…','内部项目群')
+                with patch('autochat.labels',return_value=[('项目测试…',75)]), patch(
+                        'wx_access.sessions',return_value=['项目测试一群']):
+                    rows=autochat.session_rows((),True)
+                self.assertEqual(rows,[('项目测试一群',75)])
+                self.assertEqual(autochat.sync(store,[rows[0][0]]),1)
+                self.assertEqual(store.chat(chat)['name'],'项目测试一群')
+                self.assertEqual(store.chat(chat)['cat'],'内部项目群')
+            finally: store.db.close()
+
+    def test_latest_stops_at_stable_page(self):
+        driver=Mock()
+        frames=[self.img[y:y+200].copy() for y in (0,100,200,200)]
+        frames[-1][:,-5:]=255
+        driver.grab.side_effect=frames
+        with patch.object(hc,'visible',return_value=self.layout), patch.object(
+                hc.vision,'bubble_rows',return_value=[]) as read:
+            hc.collect('项目',driver,0,newest=True)
+        self.assertEqual(driver.send.call_count,3)
+        np.testing.assert_array_equal(read.call_args.args[0],frames[-1])
+
+    def test_overlap_missing_name(self):
+        rows=[('小明','修复返回位置','2026-12-20 15:20'),('小林','收到')]
+        hc.merge_page(rows,[('','修复返回位置'),('小林','收到'),('小明','已改')])
+        self.assertEqual(len(rows),3)
+        self.assertEqual(rows[0],('小明','修复返回位置','2026-12-20 15:20'))
+
+    def test_group_count_before_title_normalization(self):
+        import autochat
+        from sample_ui import synthetic
+        for title,dark,expected in [('模拟项目(17)',False,True),('模拟项目（17）',True,True),
+                                    ('模拟项目',False,False),('',True,None)]:
+            with self.subTest(title=title):
+                frame=synthetic(title,'请帮忙改一下',dark)
+                self.assertIs(autochat.is_group_frame(frame),expected)
+                self.assertEqual(autochat.scan(frame)[1],'模拟项目' if title else '')
+
+    def test_ambiguous_member_count(self):
+        import autochat
+        from sample_ui import synthetic
+        frame=synthetic('模拟项目','稍后处理')
+        for raw,expected in [('项目(12',None),('项目12)',None),('项目…',None),
+                             ('项目2026',False),('项目(3)组',False),('项目(38)',True)]:
+            with patch.object(autochat,'_raw_active',return_value=(raw,(1,2,3,4))):
+                self.assertIs(autochat.is_group_frame(frame),expected)

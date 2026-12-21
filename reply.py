@@ -32,11 +32,7 @@ def inspect_editor(frame, layout, key, expected=''):
     bottom = h-px(57)
     if bottom-y < px(24) or w-x < px(165):
         raise RuntimeError('微信输入区过小')
-    bx,by = w-px(150), h-px(55)
-    buttons = [(t,p,b) for t,p,b in vision.recognize(frame[by:,bx:])
-               if t == '发送' and p >= .9]
-    if len(buttons) != 1:
-        raise RuntimeError('未识别到微信发送按钮')
+    button = send_button(frame,scale)
     area = frame[y:bottom,x:w-px(20)]
     if not expected:
         # A blinking caret is at most a few narrow columns.
@@ -47,6 +43,17 @@ def inspect_editor(frame, layout, key, expected=''):
     tokens = vision.recognize(area)
     if len(tokens)!=1 or tokens[0][1]<.9 or tokens[0][0]!=expected:
         raise RuntimeError('无法核对输入文字，请检查微信草稿')
+    return button
+
+
+def send_button(frame,scale):
+    h,w = frame.shape[:2]
+    def px(n): return round(n*scale)
+    bx,by = w-px(150), h-px(55)
+    buttons = [(t,p,b) for t,p,b in vision.recognize(frame[by:,bx:])
+               if t == '发送' and p >= .9]
+    if len(buttons) != 1:
+        raise RuntimeError('未识别到微信发送按钮')
     points = buttons[0][2]
     return (bx+round(sum(p[0] for p in points)/len(points)),
             by+round(sum(p[1] for p in points)/len(points)))

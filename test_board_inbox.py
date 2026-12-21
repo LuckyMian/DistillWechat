@@ -1,0 +1,112 @@
+"""Exercise the task inbox through actual SQLite capture, batching and persistence."""
+import json
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ledger import Store
+import task_boards as boards
+
+
+def accept(prompt, schema):
+    """Simulate the most permissive classifier to check deterministic routing."""
+    return json.dumps({k: True for k in schema['required']})
+
+
+class BoardInbox(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.store = Store(home.name)
+        self.addCleanup(self.store.db.close)
+        self.store.set('my_names', '小明，Ming')
+
+    def process(self, chat, manual=False, ask=accept):
+        job = boards.plan(self.store, chat, manual)
+        self.assertIsNotNone(job)
+        result = boards.run(job, ask=ask)
+        self.assertFalse(boards.commit(self.store, job, result))
+
+    def inbox(self):
+        return [(r['name'], r['description'], r['done']) for r in boards.personal_rows(self.store)]
+
+    def test_group_private_and_exclusions(self):
+        private = self.store.add('小李', '重要私聊')
+        self.store.ingest(private, [('我','帮我发一下'), ('小李','核对明细')], '窗口 OCR')
+        self.process(private)
+        group = self.store.add('设计群', boards.INTERNAL)
+        self.store.ingest(group, [('甲','请检查交互'),('乙','@所有人 补充文档'),
+                                  ('丙','＠Ming 请发预览'),('乙','收到 引用 甲 的消息 : @小明 请校对')],
+                          '窗口 OCR')
+        with patch.object(boards.revisions,'update',return_value=[]):
+            self.process(group)
+        self.assertCountEqual(self.inbox(), [('小李','核对明细',0),('设计群','请发预览',0)])
+        self.assertIsNone(boards.plan(self.store, private))
+        for name in ('文件传输助手','微信团队'):
+            system = self.store.add(name,'普通私聊')
+            self.store.ingest(system,[('系统','麻烦看看')],'窗口 OCR')
+            self.assertIsNone(boards.plan(self.store,system,manual=True))
+
+    def test_split_ping_across_observations(self):
+        group = self.store.add('测试群','外部项目群')
+        self.store.ingest(group,[('甲','@小明')],'窗口 OCR')
+        self.process(group)
+        self.assertEqual(self.inbox(),[])
+        self.store.ingest(group,[('甲','请发今天的包')],'窗口 OCR')
+        self.process(group)
+        self.assertEqual(self.inbox(),[('测试群','请发今天的包',0)])
+        self.process(group,manual=True)
+        self.assertEqual(len(self.inbox()),1)
+        self.store.forget(group)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM personal').fetchone()[0],0)
+
+    def test_context_cannot_promote_an_import(self):
+        chat = self.store.add('小周','普通私聊')
+        self.store.ingest(chat,'给我旧版','导入 TXT')
+        self.store.ingest(chat,[('小周','给我新版')],'窗口 OCR')
+        self.process(chat)
+        self.assertEqual(self.inbox(),[('小周','给我新版',0)])
+
+    def test_correcting_alias_removes_a_false_assignment(self):
+        group = self.store.add('协作群','外部项目群')
+        self.store.ingest(group,[('甲','@小明 发合同'),('乙','@Ming 发图纸')],'窗口 OCR')
+        self.process(group)
+        with self.store.db:
+            self.store.db.execute("UPDATE entries SET done=1 WHERE body LIKE '%图纸'")
+        self.store.set('my_names','Ming')
+        self.process(group,manual=True)
+        self.assertEqual(self.inbox(),[('协作群','发图纸',1)])
+
+    def test_changed_category_rejects_stale_result(self):
+        chat = self.store.add('小王','普通私聊')
+        self.store.ingest(chat,[('小王','发最新版本')],'窗口 OCR')
+        job = boards.plan(self.store,chat)
+        output = boards.run(job,ask=accept)
+        self.store.category(chat,'不监控')
+        self.assertFalse(boards.commit(self.store,job,output))
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM personal').fetchone()[0],0)
+
+    def test_toggle_inbox_while_another_group_is_open(self):
+        from app import Desk, QWidget, application
+        qt = application()
+        chat = self.store.add('小周','重要私聊')
+        group = self.store.add('测试群',boards.INTERNAL)
+        self.store.ingest(chat,[('小周','请明早给我发图纸')],'窗口 OCR')
+        self.process(chat)
+        root = QWidget()
+        desk = Desk(root,self.store.home)
+        try:
+            desk.current = group
+            desk.details()
+            inbox = desk.boards.inbox
+            self.assertEqual(inbox.topLevelItemCount(),1)
+            inbox.setCurrentItem(inbox.topLevelItem(0))
+            desk.boards.toggle()
+            self.assertEqual(self.inbox()[0][2],1)
+            self.assertEqual(desk.current,group)
+            self.assertEqual(desk.boards.group.topLevelItemCount(),0)
+            desk.boards.toggle()
+            self.assertEqual(self.inbox()[0][2],0)
+        finally:
+            root.close()
+            desk.store.db.close()

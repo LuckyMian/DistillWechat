@@ -42,6 +42,8 @@ class Desk:
         build_ui(self)
         from reply_ui import Composer
         self.composer=Composer(self)
+        from board_ui import Boards
+        self.boards=Boards(self)
         self.thumbnails={}
         self.refresh()
         self.status('开始监控将锁定微信主窗口并自动切换新消息，可能标为已读。暂停监控可解锁。')
@@ -132,6 +134,7 @@ class Desk:
     def details(self):
         c=self.store.chat(self.current)
         self.composer.select(c)
+        self.boards.refresh()
         self.ai_text.clear()
         if c and c['cat']!=CATS[-1]:
             from digest_report import key_points,line
@@ -230,6 +233,7 @@ class Desk:
         cat=self.cat.currentText()
         self.generation+=1
         self.store.category(i,cat)
+        self.boards.recategorized(i)
         self.store.set('summary'+str(i),'')
         if cat==CATS[-1]:
             self.bind_conf('')
@@ -416,7 +420,7 @@ class Desk:
             self.status('正在识别，请稍候')
             return
         def scan():
-            try: return autochat.scan(vision.grab(self.capture))
+            try: return autochat.scan(vision.grab(self.capture),live=True)
             except Exception as e: return str(e) if isinstance(e,RuntimeError) else type(e).__name__
         def finish(data):
             if isinstance(data,str):
@@ -549,6 +553,7 @@ class Desk:
         self.generation+=1
         if not self.running:
             self.lease=self.lease_factory()
+            self.boards.begin()
             self.incoming=autochat.NewMessages()
             self.latest_notice=None
             self.visited.clear()
@@ -626,13 +631,14 @@ class Desk:
                 driver.capture=stream
                 data=history.collect(name,driver,steps,update,newest,media)
                 clips,failed=self.review_clips(list((media or {}).values()),model,gen)
-                return (*data,clips,failed)
+                return (*data,clips,failed,getattr(driver,'is_group',None))
             finally:
                 if session is None: stream.close()
         def finish(data):
             if gen!=self.generation: return
-            text,pages,state,clips,failed=data
+            text,pages,state,clips,failed,group=data
             count,saved=self.store.store_capture(i,text,clips,bool(model))
+            self.boards.observe(i,newest,group,bool(count))
             if count or saved:
                 self.store.report(i)
                 self.details()
@@ -649,6 +655,7 @@ class Desk:
             self.status('微信窗口已变化或接管失效，监控已暂停')
             return
         if self.composer.pending: return
+        if self.boards.tick(): return
         if self.requested and not self.busy:
             target=self.requested
             self.requested=None
@@ -689,6 +696,7 @@ class Desk:
                     except OSError: warnings+=1
             finally: db.db.close()
             result=None
+            group=None
             names=[]
             previews,unread=[],[]
             title=''
@@ -697,15 +705,18 @@ class Desk:
                 try:
                     frame=vision.grab(session)
                     if discover:
-                        names,title,box,previews,unread=autochat.monitor(frame,chats,default)
+                        names,title,box,previews,unread=autochat.monitor(frame,chats,default,live=True)
                         target=autochat.resolve(names,title,chats)
                         if not title: msg='未识别到完整聊天标题，请检查微信是否打开聊天'
                         elif any(autochat.matches(name,title) and cat==CATS[-1] for _,name,cat in chats):
                             msg='当前聊天已设为不监控，跳过正文'
                         else: msg='聊天标题未唯一匹配，请检查名称或重名会话'
                         if target and box and gen==self.generation:
+                            group=autochat.is_group_frame(frame)
                             result=vision.messages(frame,target[0],box,allow_pics,
                                                    scale=autochat.layout(frame)[3],notices=notices)
+                            import wx_access
+                            wx_access.restore_quotes(result[1],wx_access.messages(title))
                         elif target: msg='已匹配标题，未定位输入区边界，跳过正文'
                     else:
                         result=vision.analyze(frame,configs)
@@ -715,9 +726,9 @@ class Desk:
                         pics,ai_failed=self.review_clips(pics,model,gen)
                         result=(i,text,pics)
                 except Exception as e: msg=str(e) if isinstance(e,RuntimeError) else type(e).__name__
-            return result,copied,warnings,msg,names,title,ai_failed,previews,unread
+            return result,copied,warnings,msg,names,title,ai_failed,previews,unread,group
         def finish(data):
-            result,copied,warnings,msg,names,title,ai_failed,previews,unread=data
+            result,copied,warnings,msg,names,title,ai_failed,previews,unread,group=data
             if gen!=self.generation: return
             added=autochat.sync(self.store,names,title)
             index={vision.normalize(r['name']):r['id'] for r in self.store.db.execute("SELECT id,name FROM chats WHERE cat!='不监控'")}
@@ -739,6 +750,7 @@ class Desk:
             if self.generation==gen and result:
                 i,text,pics=result
                 count,n=self.store.store_capture(i,text,pics,bool(model and self.store.chat(i)['cat'] in PROJECTS))
+                self.boards.observe(i,True,group,bool(count))
                 if n or count: copied.add(i)
                 total=len(text) if isinstance(text,list) else len(text.splitlines())
                 where='已选会话' if i==self.current else '其他会话'
@@ -789,6 +801,8 @@ def selftest():
     from PIL import Image, ImageDraw, ImageFont
     from windows_capture import WindowsCapture
     from win32process import GetModuleFileNameEx
+    import uiautomation as ui
+    assert ui.GetRootControl() is not None
     with tempfile.TemporaryDirectory() as tmp:
         db=Store(tmp)
         try:
@@ -816,12 +830,19 @@ def selftest():
             names,active,area=autochat.scan(synthetic('模拟项目','修改方案',True))
             assert names==['模拟项目','模拟忽略','其他会话'] and active=='模拟项目'
             assert area and area[3]<496
+            import task_boards as boards
+            project=db.add('模拟内部测试',boards.INTERNAL)
+            db.ingest(project,[('甲','按钮改成蓝色'),('乙','已改 引用 甲 的消息 : 按钮改成蓝色')],'窗口 OCR')
+            job=boards.plan(db,project)
+            output=boards.run(job,lambda *_:'{"修改":[{"消息":1,"要求":"按钮改成蓝色","替换编号":0}]}')
+            assert not boards.commit(db,job,output)
+            assert boards.settings(db,project)['items'][0][1:4]==['完成','甲','乙']
             clips=extract(media_sample(True))
             assert [p.kind for p in clips]==['图片']
             chat=db.add('图片测试',CATS[1])
             assert db.store_capture(chat,[('',p.marker) for p in clips],clips)==(1,1)
         finally: db.db.close()
-    return '自检通过 · 自动识别会话 / 中文 OCR / 标题校验 / 分类 / 去重 / 忽略 / 图片 / 归档 / 文档'
+    return '自检通过 · 自动识别会话 / 中文 OCR / 标题校验 / 分类 / 去重 / 忽略 / 图片 / 归档 / 文档 / 修改清单 / UIA'
 
 def main():
     qt=application()

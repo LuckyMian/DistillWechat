@@ -90,6 +90,9 @@ class Store:
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS chats(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,cat TEXT,folder TEXT DEFAULT '', config TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY,chat INTEGER,stamp TEXT,author TEXT,body TEXT,tags TEXT,due TEXT,source TEXT,key TEXT,done INTEGER DEFAULT 0,UNIQUE(chat,key));
+        CREATE TABLE IF NOT EXISTS personal(entry INTEGER PRIMARY KEY,description TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS drop_personal AFTER DELETE ON entries
+            BEGIN DELETE FROM personal WHERE entry=OLD.id; END;
         CREATE TEMP VIEW visible_entries AS SELECT * FROM entries
             WHERE source='人工核对' OR NOT is_group_notice(body);
         CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY,chat INTEGER,stamp TEXT,path TEXT,source TEXT,key TEXT,UNIQUE(chat,key));
@@ -232,6 +235,7 @@ class Store:
             self.db.execute('DELETE FROM entries WHERE chat=?',(i,))
             self.db.execute('DELETE FROM assets WHERE chat=?',(i,))
             self.db.execute('DELETE FROM prefs WHERE k=?',('summary'+str(i),))
+            self.db.execute('DELETE FROM prefs WHERE k=?',('board:'+str(i),))
             self.db.execute('DELETE FROM chats WHERE id=?',(i,))
     def archive(self,i,file,source='手动原件',data=None):
         cat=self.chat(i)['cat']

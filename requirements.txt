@@ -7,3 +7,4 @@ Pillow
 rapidocr_onnxruntime
 PySide6-Essentials==6.12.1
 qt-material==2.17
+uiautomation==2.0.29
