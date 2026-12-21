@@ -200,3 +200,38 @@ def sync(store,names,title=''):
         seen[key]=store.add(name)
         added+=1
     return added
+
+
+class NewMessages:
+    """Queue rising unread indicators and changed previews once per visible chat."""
+    def __init__(self):
+        self.last={}
+        self.pending={}
+
+    def update(self,names,title,chats,previews,unread):
+        from history_capture import SYSTEM
+        snippets={vision.normalize(name):text for _,name,_,text in previews}
+        marked={vision.normalize(name) for _,name in unread}
+        active=resolve(names,title,chats)
+        ids={i:cat for i,_,cat in chats if cat!='不监控'}
+        if active:
+            self.pending.pop(active[0],None)
+            self.last.pop(active[0],None)
+        for name in names:
+            key=vision.normalize(name)
+            if key in SYSTEM or key.endswith('…') or matches(key,title): continue
+            target=resolve(names,key,chats)
+            if not target: continue
+            i,cat=target
+            old=self.last.get(i)
+            text=snippets.get(key,'')
+            red=key in marked or bool(re.match(r'^[\[【]\s*\d+\+?条[\]】]',text))
+            if (red and (not old or not old[0])) or (old and text and old[1]!=text):
+                self.pending[i]=key
+            self.last[i]=(red,text or (old[1] if old else ''))
+        for i,name in list(self.pending.items()):
+            if i not in ids or name not in [vision.normalize(n) for n in names]:
+                self.pending.pop(i,None)
+        if not self.pending: return None
+        i=min(self.pending,key=lambda i: ids[i]!='重要私聊')
+        return i,self.pending.pop(i)

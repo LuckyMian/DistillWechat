@@ -154,7 +154,7 @@ class TestStore(unittest.TestCase):
         from sample_ui import synthetic
         root=tk.Tk()
         root.withdraw()
-        desk=Desk(root,self.home/'monitor')
+        desk=Desk(root,self.home/'monitor',lease_factory=lambda:None)
         try:
             def immediate(fn,callback): callback(fn())
             desk.work=immediate
@@ -372,3 +372,66 @@ class TestStore(unittest.TestCase):
         self.assertIsNone(stream.child)
         proc.kill.assert_called_once()
         conn.close.assert_called_once()
+
+    def test_incoming_priorities(self):
+        from autochat import NewMessages
+        q=NewMessages()
+        chats=[(1,'项目甲','项目群'),(2,'小林','重要私聊'),(3,'忽略','不监控')]
+        names=[n for _,n,_ in chats]
+        unread=[(i,n) for i,n,_ in chats]
+        self.assertEqual(q.update(names,'',chats,[],unread),(2,'小林'))
+        self.assertEqual(q.update(names,'',chats,[],unread),(1,'项目甲'))
+        self.assertIsNone(q.update(names,'',chats,[],unread))
+        self.assertIsNone(q.update(names,'',chats,[],[]))
+        self.assertEqual(q.update(names,'',chats,[(1,'项目甲',False,'新消息')],[]),(1,'项目甲'))
+        self.assertIsNone(q.update(names,'项目甲',chats,[],[(1,'项目甲')]))
+        self.assertIsNone(q.update(names+['小林'],'',chats,[],[(2,'小林')]))
+
+    def test_count_filter(self):
+        import numpy as np
+        notes=[]
+        tokens=[('176 条新消息',.99,[(1,1),(2,1),(2,2),(1,2)])]
+        with patch('vision.recognize',return_value=tokens):
+            self.assertEqual(vision.bubble_rows(np.zeros((100,100,3)),1,notices=notes),[])
+        self.assertEqual(len(notes),1)
+        self.assertFalse(vision.is_counter('请回复这条新消息'))
+
+    def test_managed_driver_guard(self):
+        from unittest.mock import Mock
+        import history_capture as hc
+        with patch('vision.find',return_value=(11,12)),patch('win32api.GetLastInputInfo',return_value=12):
+            d=hc.Driver(lambda:True,True)
+            d.lease=Mock(target=(11,12))
+            d.input=99
+            d.check()
+            d.lease.active.return_value=False
+            with self.assertRaises(RuntimeError): d.check()
+
+    def test_keeper_restores_after_disconnect(self):
+        from unittest.mock import Mock
+        import window_lease as w
+        pipe=Mock()
+        pipe.recv.side_effect=['lock',EOFError()]
+        with patch('vision.find',return_value=(11,12)),patch.object(w,'saved_state',return_value=((),False,())),patch.object(w,'same',return_value=True),patch.object(w,'USER'),patch.object(w.g,'IsWindowEnabled',side_effect=[True,False]),patch.object(w,'fix_size'),patch.object(w,'restore') as restore:
+            w.keeper(pipe,(11,12))
+            restore.assert_called_once_with((11,12),((),False,()))
+
+    def test_window_lifecycle(self):
+        from unittest.mock import Mock
+        from app import Desk,tk
+        root=tk.Tk()
+        root.withdraw()
+        guard=Mock()
+        desk=Desk(root,self.home/'guard',lease_factory=lambda:guard)
+        try:
+            desk.switch()
+            self.assertTrue(desk.running)
+            desk.view_wx.invoke()
+            guard.show.assert_called_once()
+            guard.pulse.return_value=False
+            desk.tick()
+            guard.close.assert_called_once()
+            self.assertFalse(desk.running)
+        finally:
+            desk.store.db.close()
+            root.destroy()

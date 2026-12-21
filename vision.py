@@ -2,7 +2,7 @@ import ctypes, re, time, multiprocessing as mp
 import threading
 from functools import lru_cache
 
-def find():
+def find(allow_minimized=False):
     import win32gui as g, win32process as wp, win32api, win32con, os
     windows=[]
     def visit(h,_):
@@ -16,7 +16,7 @@ def find():
         finally: handle.Close()
     g.EnumWindows(visit,None)
     if len(windows)!=1: raise RuntimeError('未找到唯一微信主窗口，请检查登录及窗口版本')
-    if g.IsIconic(windows[0][0]): raise RuntimeError('微信已最小化，请手动还原')
+    if not allow_minimized and g.IsIconic(windows[0][0]): raise RuntimeError('微信已最小化，请手动还原')
     return windows[0]
 
 def grab_child(pipe):
@@ -208,13 +208,20 @@ def analyze(frame,configs):
     i,conf,allow=found[0]
     return messages(frame,i,conf['body'],allow)
 
-def bubble_rows(area,scale,reference=None):
+def is_counter(text):
+    return bool(re.fullmatch(r'[›»↓>﹀]*\d+\+?条(?:新|未读)消息[›»↓>﹀]*',re.sub(r'\s','',text)))
+
+
+def bubble_rows(area,scale,reference=None,notices=None):
     """Combine adjacent OCR lines only when aligned within one message bubble."""
     import numpy as np
     from chat_time import separator, LABEL
     rows=[]
     for text,score,points in recognize(area):
         if not text or score<.70: continue
+        if is_counter(text):
+            if notices is not None: notices.append(text)
+            continue
         x,y=map(min,zip(*points))
         r,b=map(max,zip(*points))
         if r<52*scale or x>area.shape[1]-48*scale: continue
@@ -266,11 +273,11 @@ def bubble_rows(area,scale,reference=None):
     return [(*item,t) if t else item for item,t in zip(result,stamped)]
 
 
-def messages(frame,i,box,allow,scale=None):
+def messages(frame,i,box,allow,scale=None,notices=None):
     x,y,r,b=box
     area=frame[y:b,x:r]
     if scale:
-        text=bubble_rows(area,scale)
+        text=bubble_rows(area,scale,notices=notices)
     else:
-        text='\n'.join(t for t,_ in read(area) if len(t)>1 and not re.fullmatch(r'\d+:\d+|昨天|今天|以下为新消息',t))
+        text='\n'.join(t for t,_ in read(area) if len(t)>1 and not is_counter(t) and not re.fullmatch(r'\d+:\d+|昨天|今天|以下为新消息',t))
     return i,text,list(previews(area)) if allow else []

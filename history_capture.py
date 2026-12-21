@@ -54,9 +54,15 @@ class Driver:
         self.valid=valid
         self.automatic=automatic
         self.capture=None
+        self.lease=None
 
     def check(self):
         import win32api,win32gui
+        if self.lease is not None:
+            if (not self.valid() or not self.lease.active() or self.lease.target!=self.target
+                    or vision.find()!=self.target):
+                raise RuntimeError('微信接管已停止')
+            return
         if not self.valid() or self.input!=win32api.GetLastInputInfo():
             raise RuntimeError('已检测到操作或暂停，停止补采')
         if self.automatic and win32gui.GetForegroundWindow()!=self.target[0]:
@@ -92,9 +98,11 @@ class Driver:
             gui.PostMessage(hwnd,con.WM_LBUTTONDOWN,con.MK_LBUTTON,pack(x,y))
             gui.PostMessage(hwnd,con.WM_LBUTTONUP,0,pack(x,y))
         time.sleep(.42)
+        if self.lease is not None and gui.GetForegroundWindow()==hwnd:
+            raise RuntimeError('微信成为前台，停止切换')
 
 
-def collect(name,driver,steps=3,progress=lambda _:None):
+def collect(name,driver,steps=3,progress=lambda _:None,newest=False):
     """Check the full title on every page before reading any message text."""
     import numpy as np
     key=vision.normalize(name)
@@ -113,6 +121,13 @@ def collect(name,driver,steps=3,progress=lambda _:None):
         raise RuntimeError('未能确认目标标题与输入区，已跳过')
     if sum(autochat.matches(n,key) for n,_ in layout[0])>1:
         raise RuntimeError('存在同名聊天，已跳过')
+    if newest:
+        x,y,r,b=layout[2]
+        driver.send(frame,((x+r)//2,(y+b)//2),-120*12)
+        frame=driver.grab()
+        layout=visible(frame)
+        if layout[1]!=key or not layout[2]:
+            raise RuntimeError('新消息定位后标题变化，跳过正文')
     pages=[]
     steps=min(max(int(steps),0),24)
     scale=layout[4]
@@ -128,7 +143,7 @@ def collect(name,driver,steps=3,progress=lambda _:None):
                 if (diff>24).mean()<.001: break
             if step: offset+=1
             pages.append(area.copy())
-            progress(f'补采历史 · 已核验 {len(pages)} / {steps+1} 帧 · 操作键鼠将中止翻页')
+            progress(f'采集正文 · 已核验 {len(pages)} / {steps+1} 帧')
             if step==steps: break
             if (len(pages)+1)*area.nbytes>192*1024**2:
                 status='达到本轮画面缓存上限'
@@ -143,7 +158,7 @@ def collect(name,driver,steps=3,progress=lambda _:None):
             progress('正在尝试返回原阅读位置…')
             for _ in range(offset):
                 driver.send(frame,((x+r)//2,(y+b)//2),-120)
-            if original and original!=key:
+            if not newest and original and original!=key:
                 frame=driver.grab()
                 layout=visible(frame)
                 previous=point(layout,original)

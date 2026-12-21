@@ -10,6 +10,7 @@ from ledger import Store, CATS, EXT, now
 import vision
 import autochat
 import history_capture as history
+from window_lease import Lease
 import localai
 
 BG='#F2F5F8'
@@ -46,12 +47,16 @@ def table(p,cols):
     return t
 
 class Desk:
-    def __init__(self,root,home):
+    def __init__(self,root,home,lease_factory=Lease):
         self.root=root
         self.store=Store(home)
         self.current=None
         self.running=self.busy=False
         self.capture=None
+        self.lease_factory=lease_factory
+        self.lease=None
+        self.incoming=autochat.NewMessages()
+        self.latest_notice=None
         self.unread=set()
         self.visited=set()
         self.requested=None
@@ -77,6 +82,8 @@ class Desk:
         label(bar,'DistillWechat',19,WHITE,True).pack(side='left',padx=(22,12),pady=14)
         label(bar,'微信会话整理    /    本机工作区',10,'#C4D4DF').pack(side='left')
         self.toggle=button(bar,'开始监控',self.switch,True,'right')
+        self.view_wx=button(bar,'查看微信',lambda:self.lease and self.lease.show(),False,'right')
+        self.view_wx.config(state='disabled')
         self.state=label(bar,'●  已暂停',10,'#A8E5D3')
         self.state.pack(side='right',padx=16)
         bottom=tk.Frame(root,bg=BG)
@@ -150,11 +157,11 @@ class Desk:
         self.watchnote.pack(anchor='w',pady=12)
         self.assets=table(assets,[('归档时间',154),('来源',135),('文件',320)])
         label(capture,'自动识别微信会话',15,INK,True).pack(anchor='w')
-        for line in ['保持微信主窗口打开。监控时采集列表摘要和当前聊天正文，● 表示疑似未读。',
-                     '切换和翻页补采会改变微信画面，可能标为已读。检测到键鼠操作即停止切换。']:
+        for line in ['监控中固定微信主窗口大小并禁止手动操作。「查看微信」可调到前面只读查看。',
+                     '发现可见会话有新消息时自动切换，可能标为已读。暂停监控可恢复窗口和操作。']:
             label(capture,line,10,MUTED).pack(anchor='w',pady=5)
         self.patrol=tk.BooleanVar(value=False)
-        tk.Checkbutton(capture,text='微信在前台且空闲 8 秒后，自动打开可见会话并向上补采（每个会话一次）',
+        tk.Checkbutton(capture,text='没有新消息时也逐个补采可见会话（每个会话一次）',
             variable=self.patrol,command=self.patrol_changed,bg=WHITE,fg=INK).pack(anchor='w',pady=5)
         a=row(capture,pady=16)
         button(a,'识别微信',self.scan_list,True)
@@ -210,7 +217,7 @@ class Desk:
         self.console.pack(fill='both',expand=True)
         root.report_callback_exception=lambda t,e,b:self.error(e)
         self.refresh()
-        self.status('保持微信列表可见，点击「识别微信」即可导入会话名称。')
+        self.status('开始监控将锁定微信主窗口并自动切换新消息，可能标为已读。暂停监控可解锁。')
         root.after(100,self.pump)
         root.after(500,self.tick)
 
@@ -218,7 +225,7 @@ class Desk:
         mb.showinfo('DistillWechat · 使用说明',
             '① 启动时自动识别微信可见会话。点击左侧分类即可修改。不监控会话不会整理正文。\n\n'
             '② 粘贴文字或导入 TXT。支持“2026-12-20 15:20 小林：明天开会”。双击记录可修正。\n\n'
-            '③ 开始监控后自动匹配当前标题和消息区，默认仅获取当前可见部分。补采历史和自动补采会切换、翻页，可能标为已读。\n\n'
+            '③ 开始监控后自动匹配当前标题和消息区，微信主窗口会被锁定并调整尺寸，自动切换可能标为已读。「查看微信」只读查看，暂停即可恢复操作。\n\n'
             '④ 项目群可选专用目录。请把已下载的原件放到该目录。项目预览图仅为画面裁剪，可能漏识别。\n\n'
             '⑤ 整理文档为自动生成的 Markdown，手工编辑前请另存。打印预览在浏览器打开，可打印成 PDF。\n\n'
             '⑥ 本地 AI 需另配 Ollama 模型。离线要点和 OCR 无需该服务。退出软件会停止监控。')
@@ -653,26 +660,34 @@ class Desk:
         if not self.running and not self.discover.get() and not self.store.db.execute("SELECT 1 FROM chats WHERE cat!='不监控' AND (config!='' OR folder!='')").fetchone():
             self.tabs.select(3)
             raise ValueError('请先绑定窗口区域或项目专用目录')
-        self.running=not self.running
-        if self.running:
+        self.generation+=1
+        if not self.running:
+            self.lease=self.lease_factory()
+            self.incoming=autochat.NewMessages()
+            self.latest_notice=None
+            self.visited.clear()
             self.capture=vision.PersistentCapture()
+            self.running=True
         else:
+            self.running=False
+            lease,self.lease=self.lease,None
+            if lease: lease.close()
             session,self.capture=self.capture,None
             if session: threading.Thread(target=session.close,daemon=True).start()
         if not self.running:
             self.requested=None
             self.unread.clear()
             self.refresh()
-        self.generation+=1
+        self.view_wx.config(state='normal' if self.lease else 'disabled')
         self.toggle.config(text='暂停监控' if self.running else '开始监控')
-        self.state.config(text='●  监控中' if self.running else '●  已暂停')
+        self.state.config(text='●  微信只读 · 监控中' if self.running else '●  已暂停')
         self.next=0
         self.status('监控已启动' if self.running else '监控已暂停，已启动的文件复制可能继续完成')
 
     def patrol_changed(self):
         self.generation+=1
         self.visited.clear()
-        self.status('自动补采已启用，监控时保持微信在前台并空闲 8 秒' if self.patrol.get() else '自动补采已关闭')
+        self.status('已开启额外历史补采' if self.patrol.get() else '仅自动处理新消息')
 
     def request_history(self):
         i=self.need()
@@ -681,23 +696,25 @@ class Desk:
         self.requested=i
         self.status('已排队，当前任务结束后自动补采')
 
-    def backfill(self,i,automatic):
+    def backfill(self,i,automatic,newest=False):
         chat=self.store.chat(i)
         if not chat or chat['cat']==CATS[-1]: return
         name=chat['name']
         gen=self.generation
         steps=max(0,min(24,int(self.depth.get())))
         session=self.capture
+        lease=self.lease
         self.visited.add(i)
         def update(text):
             self.history_progress.put((gen,text))
         def run():
-            if automatic and not history.idle(): raise RuntimeError('用户正在操作，跳过补采')
+            if automatic and not lease: raise RuntimeError('未接管微信，跳过自动补采')
             stream=session or vision.PersistentCapture()
             try:
                 driver=history.Driver(lambda:self.generation==gen,automatic)
+                driver.lease=lease
                 driver.capture=stream
-                return history.collect(name,driver,steps,update)
+                return history.collect(name,driver,steps,update,newest)
             finally:
                 if session is None: stream.close()
         def finish(data):
@@ -710,10 +727,14 @@ class Desk:
             self.status(f'历史补采 · {pages} 帧 · 新增或更新 {count} 条 · {state}')
             self.next=time.monotonic()+2
         self.work(run,finish)
-        self.status('正在补采微信历史消息 · 操作键鼠会中止自动翻页')
+        self.status('正在切换并读取新消息' if newest else '正在补采微信历史消息')
 
     def tick(self):
         self.root.after(600,self.tick)
+        if self.running and self.lease and not self.lease.pulse():
+            self.switch()
+            self.status('微信窗口已变化或接管失效，监控已暂停')
+            return
         if self.requested and not self.busy:
             target=self.requested
             self.requested=None
@@ -727,6 +748,7 @@ class Desk:
         discover=self.discover.get()
         session=self.capture
         default=self.default.get()
+        notices=[]
         chats=[tuple(r) for r in self.store.db.execute('SELECT id,name,cat FROM chats')]
         allow_pics=self.pics.get()
         model=self.store.pref('model') if self.store.pref('filter')=='1' else ''
@@ -769,7 +791,7 @@ class Desk:
                         else: msg='聊天标题未唯一匹配，请检查名称或重名会话'
                         if target and box and gen==self.generation:
                             result=vision.messages(frame,target[0],box,allow_pics and target[1]==CATS[0],
-                                                   scale=autochat.layout(frame)[3])
+                                                   scale=autochat.layout(frame)[3],notices=notices)
                         elif target: msg='已匹配标题，未定位输入区边界，跳过正文'
                     else:
                         result=vision.analyze(frame,configs)
@@ -803,7 +825,7 @@ class Desk:
             summaries=0
             for i,name,badge,body in previews:
                 i=i or index.get(vision.normalize(name))
-                if not i: continue
+                if not i or vision.is_counter(body): continue
                 source='列表摘要 · 未读标记' if badge else '列表摘要'
                 if self.store.ingest(i,body,source):
                     summaries+=1
@@ -820,9 +842,18 @@ class Desk:
             if copied: self.details()
             if ai_failed: msg+=' · 视觉模型失败，已跳过未审核图片'
             self.status(f'疑似未读 {len(marked)} · 新摘要 {summaries} · {msg} · 目录异常 {warnings}')
-            if discover and self.patrol.get() and names and not self.requested and history.idle():
-                target=history.choose(names,title,chats,self.visited)
-                if target: self.backfill(target[0],True)
+            if discover and self.lease and names and not self.requested:
+                known=[tuple(r) for r in self.store.db.execute('SELECT id,name,cat FROM chats')]
+                incoming=self.incoming.update(names,title,known,previews,unread)
+                notice=(result[0],notices[-1]) if notices and result else None
+                if incoming: self.backfill(incoming[0],True,newest=True)
+                elif notice and notice!=self.latest_notice:
+                    self.latest_notice=notice
+                    self.backfill(notice[0],True,newest=True)
+                elif self.patrol.get():
+                    target=history.choose(names,title,known,self.visited)
+                    if target: self.backfill(target[0],True)
+                if not notice: self.latest_notice=None
         self.work(run,finish)
 
     def demo(self):
@@ -922,6 +953,7 @@ def main():
     try: root.mainloop()
     finally:
         desk.generation+=1
+        if desk.lease: desk.lease.close()
         if desk.capture: desk.capture.close()
 
 if __name__=='__main__': main()

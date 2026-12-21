@@ -14,7 +14,7 @@ def run():
     root=tk.Tk()
     root.withdraw()
     with tempfile.TemporaryDirectory() as d:
-        desk=Desk(root,Path(d)/'data')
+        desk=Desk(root,Path(d)/'data',lease_factory=lambda:None)
         store=desk.store
         x=store.add('模拟项目',CATS[0])
         y=store.add('模拟忽略',CATS[-1])
