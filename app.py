@@ -103,13 +103,17 @@ class Desk:
         self.status('操作失败 · '+type(e).__name__)
         QMessageBox.critical(self.root,'未完成',str(e)[:300])
 
+    def matches_filters(self,c):
+        return ((not self.cat_filter.currentIndex() or c['cat']==self.cat_filter.currentText())
+                and (not self.domain_filter.currentIndex() or c['domain']==self.domain_filter.currentText()))
+
     def refresh(self):
         blocker=QSignalBlocker(self.list)
         self.list.clear()
         for c in self.store.db.execute('SELECT * FROM chats ORDER BY name'):
-            if self.search.text().lower() in (c['name']+c['cat']).lower():
+            if self.matches_filters(c) and self.search.text().lower() in (c['name']+c['cat']+c['domain']).lower():
                 mark='● ' if c['id'] in self.unread and c['cat']!=CATS[-1] else ''
-                self.list.append((mark+c['name'],c['cat']),str(c['id']))
+                self.list.append((mark+c['name'],c['cat'],c['domain']),str(c['id']))
         ids=list(self.list.rows)
         if str(self.current) not in ids: self.current=int(ids[0]) if ids else None
         if self.current:
@@ -137,6 +141,8 @@ class Desk:
         self.title.setText(c['name'] if c else '等待识别微信')
         self.cat.setCurrentIndex(self.cat.findText(c['cat']) if c else -1)
         self.cat.setEnabled(bool(c))
+        self.domain.setCurrentIndex(self.domain.findText(c['domain']) if c else -1)
+        self.domain.setEnabled(bool(c))
         self.title.setToolTip(self.title.text())
         selected=self.entries.selected_id()
         scroll=self.entries.verticalScrollBar()
@@ -180,7 +186,7 @@ class Desk:
         self.task_review.pending.clear()
         from task_filter import candidates
         for r in candidates(self.store.db):
-            if self.task_review.visible(r):
+            if self.matches_filters(r) and self.task_review.visible(r):
                 self.tasks.append((r['name'],r['author'],r['tags'],r['due'],r['body']),str(r['id']))
 
     def need(self,project=False):
@@ -194,20 +200,29 @@ class Desk:
         if not ok: return
         if name and name.strip():
             i=self.store.add(name)
+            self.cat_filter.setCurrentIndex(0)
+            self.domain_filter.setCurrentIndex(0)
             self.search.setText('')
             self.current=i
             self.refresh()
 
     def category_menu(self,item,column):
-        if column!=1: return
+        if column not in (1,2): return
+        target=self.cat if column==1 else self.domain
         key=item.data(0,Qt.UserRole)
         menu=QMenu(self.root)
-        for cat in CATS: menu.addAction(cat)
+        for index in range(target.count()): menu.addAction(target.itemText(index))
         action=menu.exec(QCursor.pos())
         if action and key==str(self.current):
-            self.cat.setCurrentText(action.text())
-            self.change(None)
+            target.setCurrentText(action.text())
+            if column==1: self.change(None)
+            else: self.change_domain(None)
         menu.deleteLater()
+
+    def change_domain(self,_):
+        if self.current:
+            self.store.set_domain(self.current,self.domain.currentText())
+            self.refresh()
 
     def change(self,_):
         i=self.current

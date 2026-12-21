@@ -94,16 +94,34 @@ def extract(model,mode,question,data,progress=None):
                   '数值和单位必须逐字照录，禁止改写或换算。每项依据只能用提供的消息整数 id。采集时间不是发送时间。未知字段填待核对。'
                   '无依据返回空数组。问题仅用于历史问答。'+json.dumps(
                       dict(问题=question if mode=='历史问答' else '',前批草稿=result,记录=block),ensure_ascii=False))
-        raw = json.loads(localai.ask(model,prompt,schema=SCHEMA))
-        items = raw.get('结果') if isinstance(raw,dict) else None
-        if not isinstance(items,list) or len(items)>10:
-            raise ValueError('模型未返回有效的分析结果')
-        for item in items:
-            if (not isinstance(item,dict) or set(item)!=set(ITEM['required'])
-                    or any(not isinstance(item[k],str) or len(item[k])>180 for k in FIELDS)
-                    or not isinstance(item['依据'],list) or not 1<=len(item['依据'])<=6
-                    or any(type(i)!=int or i not in allowed for i in item['依据'])):
-                raise ValueError('结果字段或引用编号无效，请重新分析')
-            check_numbers(item,by_id)
-        result = items
+        result = validated_items(model,prompt,allowed,by_id)
     return result
+
+
+def validated_items(model,prompt,allowed,by_id,*,changes=False):
+    from copy import deepcopy
+    schema = deepcopy(SCHEMA)
+    spec = schema['properties']['结果']['items']
+    spec['properties']['依据']['items']['enum'] = sorted(allowed)
+    if changes:
+        for key in ('原要求','最新意见'):
+            spec['required'].append(key)
+            spec['properties'][key] = dict(type='string',maxLength=120)
+    raw = json.loads(localai.ask(model,prompt,schema=schema))
+    items = raw.get('结果') if isinstance(raw,dict) else None
+    if not isinstance(items,list) or len(items)>10:
+        raise ValueError('模型未返回有效的分析结果')
+    for item in items:
+        if (not isinstance(item,dict) or set(item)!=set(spec['required'])
+                or any(not isinstance(item[k],str) or len(item[k])>180 for k in spec['required'] if k!='依据')
+                or not isinstance(item['依据'],list) or not 1<=len(item['依据'])<=6
+                or any(type(i)!=int or i not in allowed for i in item['依据'])):
+            raise ValueError('结果字段或引用编号无效，请重新分析')
+        if changes:
+            old = item.pop('原要求').strip() or '待核对'
+            new = item.pop('最新意见').strip() or '待核对'
+            if old==new or old in ('照旧','按原来','不变','保持原样'):
+                old='待核对'
+            item['内容'] += ' · 原要求 '+old+' → 最新意见 '+new
+        check_numbers(item,by_id)
+    return items

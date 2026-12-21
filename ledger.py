@@ -6,6 +6,7 @@ from digest_report import key_points, line, html_report
 from chat_media import marker_key
 
 CATS = ('项目群','普通私聊','重要私聊','不监控')
+DOMAINS = ('未划分','个人','公司')
 EXT = set('.png .jpg .jpeg .webp .bmp .pdf .doc .docx .xls .xlsx .ppt .pptx .zip .7z .txt .md .csv .dwg .psd .mp4'.split())
 IMAGE_TYPES={'.png','.jpg','.jpeg','.webp','.bmp','.gif'}
 EXT.update(IMAGE_TYPES)
@@ -84,6 +85,8 @@ class Store:
         CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY,chat INTEGER,stamp TEXT,path TEXT,source TEXT,key TEXT,UNIQUE(chat,key));
         CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,v TEXT);
         """)
+        if 'domain' not in {r[1] for r in self.db.execute('PRAGMA table_info(chats)')}:
+            with self.db: self.db.execute("ALTER TABLE chats ADD COLUMN domain TEXT NOT NULL DEFAULT '未划分'")
         if 'display_order' not in {r[1] for r in self.db.execute('PRAGMA table_info(entries)')}:
             with self.db: self.db.execute('ALTER TABLE entries ADD COLUMN display_order REAL')
     def pref(self,k,default=''):
@@ -97,8 +100,14 @@ class Store:
         name=name.strip()
         if not name: raise ValueError('会话名不能为空')
         with self.db:
-            self.db.execute('INSERT OR IGNORE INTO chats(name,cat) VALUES(?,?)',(name,cat or self.pref('default',CATS[1])))
+            self.db.execute('INSERT OR IGNORE INTO chats(name,cat,domain) VALUES(?,?,?)',
+                            (name,cat or self.pref('default',CATS[1]),self.pref('default_domain',DOMAINS[0])))
         return self.db.execute('SELECT id FROM chats WHERE name=?',(name,)).fetchone()[0]
+    def set_domain(self,i,value):
+        if value not in DOMAINS: raise ValueError('无效归属')
+        with self.db:
+            self.db.execute('UPDATE chats SET domain=? WHERE id=?',(value,i))
+        self.report(i)
     def category(self,i,cat):
         with self.db:
             self.db.execute("UPDATE chats SET cat=?, folder=CASE WHEN ?='项目群' THEN folder ELSE '' END WHERE id=?",(cat,cat,i))
@@ -258,6 +267,11 @@ class Store:
         rows=self.rows(i)
         out=['# '+c['name']+' · '+('项目修改记录' if c['cat']==CATS[0] else '约定与催办'),'',now()+' 更新 · 规则提取，时间与发言人请核对','']
         summary=self.pref('summary'+str(i))
+        if c['domain']=='公司' and c['cat']=='项目群':
+            from period_report import change_log
+            out+=['## 修改意见线索与上下文（自动收集，待核对）','']
+            out.extend('    '+s for s in change_log(rows))
+            out.append('')
         points=key_points(rows,c['cat']==CATS[0])
         if points:
             out+=['## 近期要点（最近 240 条中摘录）','']

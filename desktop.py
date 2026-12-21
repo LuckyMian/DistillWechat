@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QFrame, QMessageBox, QFileDialog, QStyledItemDelegate, QStyle,
 )
 from qt_material import apply_stylesheet
-from ledger import CATS
+from ledger import CATS, DOMAINS
 
 STYLE = """
 QWidget {font: 14px "Microsoft YaHei UI"; color:#e2e8f1; letter-spacing:0px}
@@ -276,7 +276,7 @@ def build_ui(d):
     main = panel(margin=16,card=True)
     split.addWidget(side.parentWidget())
     split.addWidget(main.parentWidget())
-    split.setSizes([300,920])
+    split.setSizes([350,870])
     split.setStretchFactor(1,1)
     top = panel(side,True)
     label(top,'会话','heading')
@@ -287,13 +287,21 @@ def build_ui(d):
     d.search.setPlaceholderText('搜索会话名称或分类')
     d.search.setClearButtonEnabled(True)
     side.addWidget(d.search)
-    d.list = Table(side,[('名称',160),('分类  ▾',86)],0)
+    filters = panel(side,True)
+    d.cat_filter = combo(filters,['全部分类',*CATS],'全部分类',lambda _:d.refresh())
+    d.domain_filter = combo(filters,['全部归属',*DOMAINS],'全部归属',lambda _:d.refresh())
+    d.list = Table(side,[('名称',160),('分类  ▾',86),('归属 ▾',70)],0)
     d.list.itemSelectionChanged.connect(d.select)
     d.list.itemClicked.connect(d.category_menu)
     d.search.textChanged.connect(d.refresh)
-    label(side,'新增会话默认分类')
-    d.default = combo(side,CATS,d.store.pref('default',CATS[1]),
+    label(side,'新增会话默认分类与归属')
+    defaults = panel(side,True)
+    d.default = combo(defaults,CATS,d.store.pref('default',CATS[1]),
                       lambda _:d.store.set('default',d.default.currentText()))
+    d.default_domain = combo(defaults,DOMAINS,d.store.pref('default_domain',DOMAINS[0]),
+                             lambda _:d.store.set('default_domain',d.default_domain.currentText()))
+    import period_ui
+    button(side,'按时段汇总 · 千问 4B',lambda:period_ui.choose(d),True)
 
     heading = panel(main,True)
     d.title = label(heading,'','heading',1)
@@ -301,6 +309,7 @@ def build_ui(d):
     import os
     button(heading,'打印预览',lambda:os.startfile(d.store.printable(d.need())))
     d.cat = combo(heading,CATS,'',d.change)
+    d.domain = combo(heading,DOMAINS,'',d.change_domain)
     d.tabs = QTabWidget()
     main.addWidget(d.tabs,1)
     pages = []
@@ -396,6 +405,7 @@ def build_ui(d):
     button(a,'生成当前摘要',d.summary,True)
     import project_ui
     button(ai,'项目分析与历史问答',lambda:project_ui.choose(d))
+    button(ai,'公司项目群 · 修改意见汇总',lambda:period_ui.choose(d,True),True)
     d.filter = check(ai,'自动用视觉模型筛选项目预览图（需保存设置，模型失败时不保存该图）',
                      d.store.pref('filter')=='1')
     d.ai_text = QPlainTextEdit()

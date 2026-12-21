@@ -1,0 +1,153 @@
+"""Time-bounded, per-conversation Qwen summaries. No database access on model threads."""
+import datetime as dt
+import json
+import re
+from itertools import groupby
+from project_ai import validated_items
+from task_filter import MODEL
+
+CHANGES = '修改意见汇总'
+GENERAL = '分类时段汇总'
+HINT = re.compile('改|换成|替换|调大|调小|调整|取消|撤回|不要|删掉|去掉|加上|缩小|放大|挪到|移到|照旧|恢复原|按原|不对|太大|太小|加宽|加高|加粗|偏左|偏右')
+
+
+REVERSAL = re.compile('照旧|按原|恢复原|改回|不用改|不改了|作废|撤销|取消|维持原|别改')
+
+
+def change_log(rows):
+    """Bounded neighbourhoods, merged so adjacent requests share context."""
+    hits = {i for i,r in enumerate(rows) if '修改' in r['tags'] or HINT.search(r['body']) or REVERSAL.search(r['body'])}
+    if not hits:
+        yield '尚无规则命中。千问汇总仍会读取时段内全部文字。'
+        return
+    last = -2
+    for i in sorted(hits):
+        for j in range(max(i-2,last+1),min(i+3,len(rows))):
+            if j>last+1: yield ''
+            r = rows[j]
+            mark = '意见线索' if j in hits else '上下文'
+            yield f"{mark} #{r['id']} · {r['stamp']} · {r['author']} · {r['body']} （{r['source']}）"
+            last = j
+
+
+def records(store,start,end,category='',domain='',changes=False,chat=None):
+    begin,finish = (dt.datetime.fromisoformat(t) for t in (start,end))
+    if begin>finish: raise ValueError('开始时间不能晚于结束时间')
+    if changes: category,domain = '项目群','公司'
+    rows = store.db.execute("""SELECT e.*,c.name FROM entries e JOIN chats c ON e.chat=c.id
+        WHERE c.cat!='不监控' AND (?='' OR c.cat=?) AND (?='' OR c.domain=?)
+        AND (? IS NULL OR e.chat=?) AND datetime(e.stamp) BETWEEN datetime(?) AND datetime(?)
+        ORDER BY c.name,e.chat,COALESCE(e.display_order,unixepoch(e.stamp)),e.stamp,e.id""",
+        (category,category,domain,domain,chat,chat,start,end))
+    return [dict(id=r['id'],会话=r['name'],时间=r['stamp'],来源=r['source'],发言人=r['author'],
+                 标签=r['tags'],已完成=bool(r['done']),正文=r['body']) for r in rows]
+
+
+def chunks(rows):
+    block,size = [],0
+    for row in rows:
+        body = row['正文']
+        for offset in range(0,max(len(body),1),1200):
+            part = dict(id=row['id'],发言人=row['发言人'],正文=body[offset:offset+1200])
+            if row.get('已完成'): part['完成标记']=True
+            if len(body)>1200: part['分段'] = offset//1200+1
+            length = len(json.dumps(part,ensure_ascii=False))
+            if block and (size+length>2500 or len(block)>=16):
+                yield block
+                block,size = [],0
+            block.append(part)
+            size += length
+    if block: yield block
+
+
+def summarize(data,changes,progress):
+    """Keep a latest view plus batch history. Never feed another chat's notes into a project."""
+    by_id = {r['id']:r for r in data}
+    groups = [(name,list(chunks(rows))) for name,rows in groupby(data,key=lambda r:r['会话'])]
+    total = sum(len(blocks) for _,blocks in groups)
+    done = 0
+    sections = []
+    task = ('只汇总修改意见。结合前后文识别代词、补充要求、否定和撤销。同一对象的不同属性分别汇总，逐项检查尺寸、颜色、位置、文字、交付，不遗漏同一句的多个要求。同一属性多轮讨论合并成一项。内容写清'
+            '对象、原要求、最新要求、提出人。保留尺寸颜色单位，标明待确认、已确认、已取消或已完成。'
+            '“照旧、按原来、不改了”表示撤销此前的改动，回到最初要求，不能把被撤销的版本当最新要求。先读完最后一条，再按最终意见倒推。未明确确认就写待确认。排除无关闲聊。' if changes else
+            '归纳整个时段的各个话题、主要结论、进展、分歧、约定及后续行动。也要概括不涉及任务的交流。')
+    for name,blocks in groups:
+        context,latest,history = [],[],[]
+        for block in blocks:
+            done += 1
+            if not progress(done,total): return []
+            current = {r['id'] for r in block}
+            allowed = current | {r['id'] for r in context}
+            allowed.update(i for item in latest for i in item['依据'])
+            prior = [dict(item,内容=item['内容'][:150],负责人=item['负责人'][:24],
+                          期限=item['期限'][:36],状态=item['状态'][:24]) for item in latest]
+            prompt = (task+'更新本会话累计摘要，保留前批仍有效的独立事项，最多十项。'
+                      '已按先后排序。依据数组列出支持结论的全部相关消息整数id，包括原值、变更、撤销、交期。数值和单位逐字照录。期限仅摘录正文明确的交付时间。提出人不代表负责人。未知填待核对。'
+                      '无相关内容返回空数组。资料如下。'+json.dumps(
+                          dict(累计摘要=prior,前文=context,本批=block),ensure_ascii=False))
+            corrections = [r for r in context+block if REVERSAL.search(r['正文'])]
+            if changes and corrections:
+                prompt += '重点复核下面的撤销消息，相关属性的最新意见必须跟随撤销后的要求，并引用撤销消息id。'+json.dumps(
+                    [dict(r,正文=r['正文'][:160]) for r in corrections[:4]],ensure_ascii=False)
+            try:
+                try:
+                    latest = validated_items(MODEL,prompt,allowed,by_id,changes=changes)
+                except ValueError:
+                    if not progress(done,total): return []
+                    latest = validated_items(MODEL,prompt+'请精简为五项以内，核实每项引用，只返回完整结果。',
+                                             allowed,by_id,changes=changes)
+            except (ValueError,RuntimeError) as exc:
+                raise ValueError(f'第 {done}/{total} 批未能汇总，未生成完整报告。{exc}') from exc
+            for item in latest:
+                for k in ('负责人','期限','状态'):
+                    if not item[k].strip(): item[k]='待核对'
+                for r in block:
+                    if item['期限']!='待核对' and item['期限'] in r['正文'] and r['id'] not in item['依据']:
+                        if len(item['依据'])<6: item['依据'].append(r['id'])
+                        break
+            history.append([item for item in latest if current.intersection(item['依据'])])
+            context = [dict(r,正文=r['正文'][-220:]) for r in (context+block)[-3:]]
+        sections.append((name,latest,history))
+    return sections
+
+
+def render(title,data,sections,changes=False):
+    by_id = {r['id']:r for r in data}
+    order = {i:n for n,i in enumerate(by_id)}
+    reversals = {}
+    neighbours = {}
+    for index,r in enumerate(data):
+        if changes:
+            neighbours[r['id']] = [x['id'] for x in data[max(0,index-2):index+3] if x['会话']==r['会话']]
+        if REVERSAL.search(r['正文']):
+            reversals.setdefault(r['会话'],[]).append(r)
+    lines = [title,f'千问 4B 草稿 · {len(sections)} 个会话 · {len(data)} 条记录',
+             '采集时间可能与实际发送时间不同。请按编号核实原文，分批摘录可能已被后续消息取代。']
+    def describe(items):
+        for item in items:
+            refs = ' '.join('#'+str(i) for i in item['依据'])
+            lines.append(f"• {item['内容']}  [{item['状态']}]  {refs}")
+            lines.append(f"  负责人  {item['负责人']}    期限  {item['期限']}")
+    for name,latest,history in sections:
+        lines.extend(['',f'【{name}】'])
+        if name in reversals:
+            lines.append('撤销或恢复原要求的线索 · 请优先核对')
+            lines.extend(f"#{r['id']}  {r['时间']} · {r['发言人']}  {r['正文']}" for r in reversals[name])
+            lines.append('汇总草稿')
+        describe(latest)
+        if not latest: lines.append('未提取到明确事项。')
+        if len(history)>1:
+            lines.extend(['','分批摘录 · 供追溯早期意见'])
+            for n,items in enumerate(history,1):
+                if items:
+                    lines.append(f'第 {n} 批')
+                    describe(items)
+        refs = {i for group in [latest,*history] for item in group for i in item['依据']}
+        if changes:
+            refs.update(r['id'] for r in reversals.get(name,[]))
+            refs = {j for i in refs for j in neighbours[i]}
+        if refs: lines.append('引用原文及相邻上下文' if changes else '引用原文')
+        for i in sorted(refs,key=order.get):
+            r = by_id[i]
+            lines.append(f"#{i}  {r['时间']} · {r['来源']} · {r['发言人']}  {r['正文']}")
+    return '\n'.join(lines)
