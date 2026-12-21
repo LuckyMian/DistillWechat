@@ -39,6 +39,8 @@ class Desk:
         self.scanned={}
         self.reviewed={}
         build_ui(self)
+        from reply_ui import Composer
+        self.composer=Composer(self)
         self.thumbnails={}
         self.refresh()
         self.status('开始监控将锁定微信主窗口并自动切换新消息，可能标为已读。暂停监控可解锁。')
@@ -89,6 +91,7 @@ class Desk:
         c=self.store.chat(i)
         if not confirm('移除会话',f"删除「{c['name']}」的本地记录、设置、报告和归档副本？不会改动微信和原文件。此操作不能撤销。"): return
         self.store.forget(i)
+        self.composer.drafts.pop((i,c['name']),None)
         self.refresh()
         self.status('已移除本地会话。若启用自动发现，同一标题可能重新登记。')
 
@@ -123,6 +126,7 @@ class Desk:
 
     def details(self):
         c=self.store.chat(self.current)
+        self.composer.select(c)
         self.ai_text.clear()
         if c and c['cat']!=CATS[-1]:
             from digest_report import key_points,line
@@ -598,6 +602,7 @@ class Desk:
             self.switch()
             self.status('微信窗口已变化或接管失效，监控已暂停')
             return
+        if self.composer.pending: return
         if self.requested and not self.busy:
             target=self.requested
             self.requested=None

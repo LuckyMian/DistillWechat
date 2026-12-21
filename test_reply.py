@@ -1,0 +1,87 @@
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+import reply
+
+
+class ReplyTest(unittest.TestCase):
+    chats = [(1,'测试群','项目群')]
+    layout = ([('测试群',100)],'测试群',(307,82,870,494),61,1)
+    blank = np.zeros((641,882,3),dtype=np.uint8)
+    button = [('发送',.99,[(87,12),(115,12),(115,28),(87,28)])]
+
+    def test_invalid(self):
+        for value in ('',' ','a\nb',' a','a'*81,'\t','\x0d'):
+            with self.assertRaises(RuntimeError):
+                reply.validate(1,value,self.chats)
+        for chats in ([],[(1,'测试群','不监控')],self.chats+[(2,'测试群','项目群')]):
+            with self.assertRaises(RuntimeError):
+                reply.validate(1,'收到',chats)
+
+    def test_draft(self):
+        frame = self.blank.copy()
+        frame[515:525,320:340] = 255
+        with patch.object(reply.vision,'recognize',return_value=self.button):
+            with self.assertRaisesRegex(RuntimeError,'草稿'):
+                reply.inspect_editor(frame,self.layout,'测试群')
+
+    def exercise(self, readback='收到', final=None, changed=False):
+        driver = self.driver = Mock()
+        driver.grab.return_value = self.blank
+        other = (self.layout[0],'另一群',*self.layout[2:])
+        frames = [other,self.layout,self.layout,other if changed else self.layout,final or self.layout]
+        with patch.object(reply.history,'visible',side_effect=frames), \
+             patch.object(reply,'type_text'), \
+             patch.object(reply.vision,'recognize',side_effect=[
+                 self.button,self.button,self.button,[(readback,.99,[])],self.button]):
+            reply.send_reply(1,'收到',self.chats,driver)
+
+    def test_switch_focus_send(self):
+        self.exercise()
+        self.assertEqual(self.driver.send.call_count,3)
+        self.assertEqual(self.driver.send.call_args.args[1],(833,606))
+
+    def test_no_click_after_change(self):
+        for options in (dict(changed=True),dict(readback='收到其他内容')):
+            with self.assertRaises(RuntimeError):
+                self.exercise(**options)
+            self.assertEqual(self.driver.send.call_count,2)
+
+    def test_uncertain_never_retries(self):
+        with self.assertRaisesRegex(RuntimeError,'结果未知'):
+            self.exercise(final=([],'',None,61,1))
+        self.assertEqual(self.driver.send.call_count,3)
+
+    def test_composer_drafts_and_cancel(self):
+        import tempfile
+        from app import Desk, QWidget, application, QMessageBox
+        qt = application()
+        with tempfile.TemporaryDirectory() as home:
+            root = QWidget()
+            desk = Desk(root,home)
+            try:
+                one = desk.store.add('项目甲','项目群')
+                two = desk.store.add('项目乙','项目群')
+                desk.current = one
+                desk.details()
+                ui = desk.composer
+                ui.edit.setText('收到')
+                desk.current = two
+                desk.details()
+                self.assertFalse(ui.edit.text())
+                desk.current = one
+                desk.details()
+                self.assertEqual(ui.edit.text(),'收到')
+                desk.running = True
+                with patch.object(QMessageBox,'exec',return_value=QMessageBox.No), \
+                     patch.object(desk,'work') as work:
+                    ui.send()
+                    work.assert_not_called()
+                self.assertEqual(ui.edit.text(),'收到')
+            finally:
+                desk.running = False
+                desk.store.db.close()
+                root.close()
+                root.deleteLater()

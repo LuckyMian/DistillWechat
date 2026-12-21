@@ -1,0 +1,89 @@
+"""Single-line replies through an exclusively leased WeChat window."""
+import time
+
+import numpy as np
+import win32con
+import win32gui
+
+import autochat
+import history_capture as history
+import vision
+
+
+def validate(chat_id, text, chats):
+    name = next((name for i, name, _ in chats if i == chat_id), '')
+    key = vision.normalize(name)
+    if (not key or key.endswith(('…','..')) or key in history.SYSTEM
+            or not autochat.resolve([], key, chats)):
+        raise RuntimeError('请选择名称完整、唯一且允许监控的会话')
+    if not text or text != text.strip() or not text.isprintable() or len(text) > 80:
+        raise RuntimeError('请输入 1–80 个可打印字符，限单行，首尾不要留空格')
+    return key
+
+
+def inspect_editor(frame, layout, key, expected=''):
+    rows, title, box, _, scale = layout
+    if title != key or not box or sum(autochat.matches(n,key) for n,_ in rows) > 1:
+        raise RuntimeError('无法唯一确认微信标题和输入区')
+    def px(n):
+        return round(n * scale)
+    h,w = frame.shape[:2]
+    x,y = box[0]+px(4), box[3]+px(9)
+    bottom = h-px(57)
+    if bottom-y < px(24) or w-x < px(165):
+        raise RuntimeError('微信输入区过小')
+    bx,by = w-px(150), h-px(55)
+    buttons = [(t,p,b) for t,p,b in vision.recognize(frame[by:,bx:])
+               if t == '发送' and p >= .9]
+    if len(buttons) != 1:
+        raise RuntimeError('未识别到微信发送按钮')
+    area = frame[y:bottom,x:w-px(20)]
+    if not expected:
+        # A blinking caret is at most a few narrow columns.
+        ink = np.max(np.abs(area.astype(np.int16)-np.median(area,axis=(0,1))),axis=2)>25
+        if ink.any(axis=0).sum() > px(2) or ink.sum() > px(2)*px(24):
+            raise RuntimeError('微信输入区可能已有草稿，请先检查')
+        return x+px(28), y+px(15)
+    tokens = vision.recognize(area)
+    if len(tokens)!=1 or tokens[0][1]<.9 or tokens[0][0]!=expected:
+        raise RuntimeError('无法核对输入文字，请检查微信草稿')
+    points = buttons[0][2]
+    return (bx+round(sum(p[0] for p in points)/len(points)),
+            by+round(sum(p[1] for p in points)/len(points)))
+
+
+def type_text(driver, text):
+    data = text.encode('utf-16-le')
+    for pos in range(0,len(data),2):
+        driver.check()
+        unit = int.from_bytes(data[pos:pos+2],'little')
+        win32gui.PostMessage(driver.target[0],win32con.WM_CHAR,unit,1)
+    time.sleep(.4)
+
+
+def send_reply(chat_id, text, chats, driver):
+    """Return only after the editor clears. Never retry an uncertain click."""
+    key = validate(chat_id,text,chats)
+    if driver.lease is None:
+        raise RuntimeError('请先开始监控')
+    frame = driver.grab()
+    layout = history.visible(frame)
+    if layout[1] != key:
+        target = history.point(layout,key)
+        if not target:
+            raise RuntimeError('目标会话不在微信可见列表或名称有歧义')
+        driver.send(frame,target)
+        frame = driver.grab()
+        layout = history.visible(frame)
+    driver.send(frame,inspect_editor(frame,layout,key))
+    frame = driver.grab()
+    inspect_editor(frame,history.visible(frame),key)
+    type_text(driver,text)
+    frame = driver.grab()
+    button = inspect_editor(frame,history.visible(frame),key,text)
+    try:
+        driver.send(frame,button)
+        frame = driver.grab()
+        inspect_editor(frame,history.visible(frame),key)
+    except Exception as exc:
+        raise RuntimeError('发送结果未知，请先核对微信，避免重复发送') from exc
