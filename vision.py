@@ -117,8 +117,60 @@ def analyze(frame,configs):
     i,conf,allow=found[0]
     return messages(frame,i,conf['body'],allow)
 
-def messages(frame,i,box,allow):
+def bubble_rows(area,scale):
+    """Combine adjacent OCR lines only when aligned within one message bubble."""
+    import numpy as np
+    rows=[]
+    for text,score,points in recognize(area):
+        if not text or score<.70: continue
+        x,y=map(min,zip(*points))
+        r,b=map(max,zip(*points))
+        if r<52*scale or x>area.shape[1]-48*scale: continue
+        rows.append((y/scale,x/scale,r/scale,b/scale,text))
+    lines=[]
+    for y,x,r,b,text in sorted(rows):
+        if lines and abs(y-lines[-1][0])<5:
+            lines[-1][4].append((x,text))
+            lines[-1][1]=min(x,lines[-1][1])
+            lines[-1][3]=max(b,lines[-1][3])
+        else:
+            lines.append([y,x,r,b,[(x,text)]])
+    result=[]
+    speaker=''
+    last_bottom=last_left=-100
+    for y,x,r,b,parts in lines:
+        text=''.join(t for _,t in sorted(parts))
+        if re.fullmatch(r'(?:(?:昨天|今天|星期[一二三四五六日])\s*)?\d{1,2}[:：]\d{2}|昨天|今天|以下为新消息',text):
+            speaker=''
+            last_bottom=-100
+            continue
+        # A left-aligned name sits beside an avatar, above the indented text.
+        avatar=area[max(0,int(y*scale)):int((y+18)*scale),int(15*scale):int(49*scale)]
+        if 55<=x<=68 and b-y<=21 and avatar.size and np.std(avatar)>9:
+            speaker=text
+            last_bottom=b
+            last_left=x
+            continue
+        if speaker:
+            if 70<=x<=84 and 0<=y-last_bottom<=25:
+                result.append((speaker,text))
+            elif x>=70:
+                result.append(('',text))
+            speaker=''
+        elif result and 0<=y-last_bottom<9 and abs(x-last_left)<6:
+            who,previous=result[-1]
+            result[-1]=(who,previous+text)
+        else:
+            result.append(('',text))
+        last_bottom,last_left=b,x
+    return result
+
+
+def messages(frame,i,box,allow,scale=None):
     x,y,r,b=box
     area=frame[y:b,x:r]
-    lines=[t for t,_ in read(area) if len(t)>1 and not re.fullmatch(r'\d+:\d+|昨天|今天|以下为新消息',t)]
-    return i,'\n'.join(lines),list(previews(area)) if allow else []
+    if scale:
+        text=bubble_rows(area,scale)
+    else:
+        text='\n'.join(t for t,_ in read(area) if len(t)>1 and not re.fullmatch(r'\d+:\d+|昨天|今天|以下为新消息',t))
+    return i,text,list(previews(area)) if allow else []

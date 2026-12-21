@@ -141,11 +141,14 @@ def active(frame,g,right,s):
     # Require a separator below the header AND a separator above the editor.
     pane=g[:,right+physical(8,s):w-physical(18,s)]
     lines=np.flatnonzero((abs(np.diff(pane,axis=0))>=3).mean(1)>.79)+1
-    heads=[int(y) for y in lines if 65*s<=y<=108*s]
+    # A pinned group announcement replaces the divider under the title.
+    # Locate the body below it, but keep the OCR crop on the title itself.
+    heads=[int(y) for y in lines if 65*s<=y<=133*s]
     if not heads: return '',None
     top=max(heads)
+    title_bottom=min(top,physical(80,s))
     editors=[int(y) for y in lines if max(top+75*s,h*.40)<y<h-82*s]
-    tokens=vision.recognize(frame[max(0,top-physical(45,s)):top-physical(2,s),
+    tokens=vision.recognize(frame[max(0,title_bottom-physical(45,s)):title_bottom-physical(2,s),
                                    right+physical(8,s):w-physical(49,s)])
     tokens.sort(key=lambda t:min(p[0] for p in t[2]))
     if not tokens or min(p[0] for p in tokens[0][2])>36*s: return '',None
@@ -169,7 +172,7 @@ def matches(name,title):
 
 
 def resolve(names,title,chats):
-    if not title or sum(matches(n,title) for n in names)!=1: return None
+    if not title or sum(matches(n,title) for n in names)>1: return None
     found=[(i,cat) for i,name,cat in chats if matches(name,title)]
     if len(found)!=1 or found[0][1]=='不监控': return None
     if not any(i==found[0][0] and vision.normalize(name)==title for i,name,cat in chats): return None

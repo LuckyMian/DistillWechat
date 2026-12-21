@@ -197,3 +197,97 @@ class TestStore(unittest.TestCase):
         self.assertEqual(len(self.s.rows(i)),1)
         self.assertTrue(self.s.rows(i)[0]['source'].startswith('窗口 OCR'))
         self.assertEqual(self.s.ingest(i,'测试','列表摘要'),0)
+
+    def test_group_announcement_and_scrolled_list(self):
+        import autochat
+        from sample_ui import synthetic
+        for dark in (True,False):
+            frame=synthetic('模拟项目 (300)','请明天提交修改方案',dark)
+            frame[79,301:]=frame[78,301:]
+            frame[121,301:]=frame[496,301:]
+            names,title,box=autochat.scan(frame)
+            self.assertEqual(title,'模拟项目')
+            self.assertTrue(122<=box[1]<130)
+            self.assertEqual(autochat.resolve(names[1:],title,[(1,title,CATS[0])]),(1,CATS[0]))
+            self.assertIsNone(autochat.resolve(names[1:],title,[(1,title,CATS[-1])]))
+            _,rows,_=vision.messages(frame,1,box,False,scale=1)
+            self.assertTrue(any('修改' in text for _,text in rows))
+
+    def test_bubbles(self):
+        import numpy as np
+        img=np.zeros((370,560,3),dtype=np.uint8)
+        img[82:115,20:30]=200
+        def token(t,x,y): return t,.99,[(x,y),(x+70,y),(x+70,y+14),(x,y+14)]
+        tokens=[token('小林',63,82),token('明天下午',76,111),token('三点开会',75,130),token('10:42',260,180)]
+        with patch('vision.recognize',return_value=tokens):
+            rows=vision.bubble_rows(img,1)
+        self.assertEqual(rows,[('小林','明天下午三点开会')])
+        i=self.s.add('测试')
+        self.s.ingest(i,'小林：明天下午三点开会','列表摘要')
+        self.s.ingest(i,rows,'窗口 OCR')
+        self.s.ingest(i,'小林：明天下午三点开会','列表摘要')
+        self.assertEqual(len(self.s.rows(i)),1)
+        self.assertEqual(self.s.rows(i)[0]['author'],'小林')
+
+    def test_patrol_filter(self):
+        import history_capture as hc
+        chats=[(1,'忽略',CATS[-1]),(2,'小明',CATS[1]),(3,'小林',CATS[2]),(4,'公众号',CATS[0])]
+        names=[n for _,n,_ in chats]
+        self.assertEqual(hc.choose(names,'',chats,set()),(3,'小林'))
+        self.assertEqual(hc.choose(names,'小明',chats,set()),(2,'小明'))
+        self.assertIsNone(hc.choose(names,'',chats,{2,3}))
+        self.assertIsNone(hc.choose(names+['小明'],'',chats,{3}))
+
+    def test_history_pages(self):
+        import history_capture as hc
+        from sample_ui import synthetic
+        from unittest.mock import Mock
+        d=Mock()
+        before=synthetic('其他会话','不应收录')
+        first=synthetic('模拟项目','请明天交付设计方案')
+        second=synthetic('模拟项目','施工现场本周五验收')
+        d.grab.side_effect=[before,first,second,second,first]
+        rows,count,_=hc.collect('模拟项目',d,2)
+        self.assertEqual(count,2)
+        self.assertEqual(len(rows),2)
+        self.assertTrue('验收' in rows[0][1] and '设计' in rows[1][1])
+        self.assertEqual(d.send.call_count,5)
+        d=Mock()
+        d.grab.side_effect=[before,before]
+        with self.assertRaises(RuntimeError), patch('vision.bubble_rows') as read:
+            hc.collect('模拟项目',d)
+        read.assert_not_called()
+
+    def test_history_stops_on_user_input(self):
+        import history_capture as hc
+        from sample_ui import synthetic
+        from unittest.mock import Mock
+        d=Mock()
+        d.grab.return_value=synthetic('模拟项目','明天下午开会')
+        d.send.side_effect=RuntimeError('user input')
+        rows,count,status=hc.collect('模拟项目',d,6)
+        self.assertEqual(count,1)
+        self.assertIn('中断',status)
+        self.assertTrue(any('开会' in text for _,text in rows))
+        self.assertEqual(d.send.call_count,1)
+
+    def test_history_stop_on_title_change(self):
+        import history_capture as hc
+        from sample_ui import synthetic
+        from unittest.mock import Mock
+        d=Mock()
+        d.grab.side_effect=[synthetic('模拟项目','请明天交付设计方案'),synthetic('其他会话','禁止写入')]
+        rows,count,_=hc.collect('模拟项目',d,6)
+        self.assertEqual(count,1)
+        self.assertNotIn('禁止',str(rows))
+        self.assertEqual(d.send.call_count,1)
+
+    def test_patrol_idle(self):
+        import history_capture as hc
+        with patch('win32api.GetTickCount',return_value=12000),patch('win32api.GetLastInputInfo',return_value=1000),patch('vision.find',return_value=(11,12)):
+            with patch('win32gui.GetForegroundWindow',return_value=11):
+                self.assertTrue(hc.idle())
+            with patch('win32gui.GetForegroundWindow',return_value=21):
+                self.assertFalse(hc.idle())
+            with patch('win32api.GetLastInputInfo',return_value=11000):
+                self.assertFalse(hc.idle())

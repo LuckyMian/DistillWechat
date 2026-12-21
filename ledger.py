@@ -31,6 +31,10 @@ STAMP=r'\d{4}[-/]\d\d?[-/]\d\d?\s+\d\d?:\d\d(?::\d\d)?'
 
 def parse_lines(text,source,author,stamp):
     """Support timestamp-first lines and copied sender/time header blocks."""
+    if source=='窗口 OCR' and isinstance(text,list):
+        for speaker,body in text:
+            if body.strip(): yield stamp,speaker,body.strip()
+        return
     pending=None
     for raw in text.splitlines():
         line=raw.strip()
@@ -108,8 +112,21 @@ class Store:
                 key=digest(json.dumps([t,a,line],ensure_ascii=False).encode())
                 tags,due=classify(line,chat['cat'])
                 if source=='窗口 OCR':
+                    if a:
+                        # Only merge an exact sidebar variant, never two different known speakers.
+                        old=self.db.execute("""SELECT id FROM entries WHERE chat=? AND source LIKE '列表摘要%'
+                            AND body IN (?,?,?) LIMIT 1""",(i,line,a+'：'+line,a+':'+line)).fetchone()
+                        if old and not self.db.execute('SELECT 1 FROM entries WHERE chat=? AND key=?',(i,key)).fetchone():
+                            self.db.execute("""UPDATE entries SET author=?,body=?,tags=?,due=?,key=?,
+                                source='窗口 OCR · 已核对同文摘要 · 采集时间' WHERE id=?""",(a,line,tags,due,key,old[0]))
+                            n+=1
+                            continue
                     n+=self.db.execute("""UPDATE entries SET source='窗口 OCR · 已核对同文摘要 · 采集时间'
                         WHERE chat=? AND key=? AND source LIKE '列表摘要%'""",(i,key)).rowcount
+                elif source.startswith('列表摘要') and self.db.execute("""SELECT 1 FROM entries
+                    WHERE chat=? AND source LIKE '窗口 OCR%' AND (body=? OR author||'：'||body=? OR author||':'||body=?) LIMIT 1""",
+                    (i,line,line,line)).fetchone():
+                    continue
                 n+=self.db.execute('INSERT OR IGNORE INTO entries(chat,stamp,author,body,tags,due,source,key) VALUES(?,?,?,?,?,?,?,?)',(i,t or now(),a or '待核对',line,tags,due,source if t else source+' · 采集时间',key)).rowcount
         return n
     def files(self,i):

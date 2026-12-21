@@ -1,0 +1,158 @@
+"""Bounded, opt-in history capture. Never move the system pointer or type."""
+import ctypes
+from ctypes import wintypes
+import time
+
+import autochat
+import vision
+
+SYSTEM={'微信团队','公众号','服务号','订阅号','订阅号消息','折叠的群聊','新的朋友','视频号','微信支付'}
+
+def visible(frame):
+    info=autochat.layout(frame)
+    if not info: raise RuntimeError('未识别到微信会话列表')
+    gray,left,right,scale,_=info
+    rows=autochat.labels(*info,positions=True)
+    title,box=autochat.active(frame,gray,right,scale)
+    return rows,title,box,left,scale
+
+
+def point(layout,name):
+    rows,_,_,left,s=layout
+    key=vision.normalize(name)
+    if not key or key.endswith('…') or key in SYSTEM: return None
+    found=[(n,y) for n,y in rows if autochat.matches(n,key)]
+    if len(found)!=1 or vision.normalize(found[0][0])!=key: return None
+    return left+round(74*s),found[0][1]+round(15*s)
+
+
+def choose(names,current,chats,attempted):
+    # A title may be visible even after the user scrolls the conversation list.
+    keys=[vision.normalize(n) for n in names]
+    for i,name,cat in sorted(chats,key=lambda c:(vision.normalize(c[1])!=current,c[2]!='重要私聊')):
+        key=vision.normalize(name)
+        if (i in attempted or cat=='不监控' or key in SYSTEM or key.endswith('…')
+                or key not in keys or autochat.resolve(names,key,chats) is None):
+            continue
+        return i,name
+    return None
+
+
+def idle():
+    import win32api,win32gui
+    if ((win32api.GetTickCount()-win32api.GetLastInputInfo()) & 0xffffffff)<8000: return False
+    try: return vision.find()[0]==win32gui.GetForegroundWindow()
+    except Exception: return False
+
+
+class Driver:
+    def __init__(self,valid,automatic=False):
+        import win32api
+        self.target=vision.find()
+        self.input=win32api.GetLastInputInfo()
+        self.valid=valid
+        self.automatic=automatic
+
+    def check(self):
+        import win32api,win32gui
+        if not self.valid() or self.input!=win32api.GetLastInputInfo():
+            raise RuntimeError('已检测到操作或暂停，停止补采')
+        if self.automatic and win32gui.GetForegroundWindow()!=self.target[0]:
+            raise RuntimeError('微信不在前台，停止自动补采')
+        if vision.find()!=self.target or not win32gui.IsWindowEnabled(self.target[0]):
+            raise RuntimeError('微信窗口状态变化，停止补采')
+
+    def grab(self):
+        self.check()
+        frame=vision.grab()
+        self.check()
+        return frame
+
+    def send(self,frame,point,delta=0):
+        import win32gui as gui,win32con as con
+        self.check()
+        hwnd=self.target[0]
+        rect=wintypes.RECT()
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd,9,ctypes.byref(rect),ctypes.sizeof(rect)):
+            raise RuntimeError('无法定位微信窗口')
+        h,w=frame.shape[:2]
+        if abs(rect.right-rect.left-w)>2 or abs(rect.bottom-rect.top-h)>2:
+            raise RuntimeError('窗口大小变化，停止补采')
+        screen=(rect.left+int(point[0]),rect.top+int(point[1]))
+        x,y=gui.ScreenToClient(hwnd,screen)
+        _,_,cw,ch=gui.GetClientRect(hwnd)
+        if not (0<x<cw and 0<y<ch): raise RuntimeError('位置在窗口外')
+        def pack(a,b): return (a&65535)|((b&65535)<<16)
+        self.check()
+        if delta:
+            gui.PostMessage(hwnd,con.WM_MOUSEWHEEL,(delta&65535)<<16,pack(*screen))
+        else:
+            gui.PostMessage(hwnd,con.WM_LBUTTONDOWN,con.MK_LBUTTON,pack(x,y))
+            gui.PostMessage(hwnd,con.WM_LBUTTONUP,0,pack(x,y))
+        time.sleep(.42)
+
+
+def collect(name,driver,steps=3,progress=lambda _:None):
+    """Check the full title on every page before reading any message text."""
+    import numpy as np
+    key=vision.normalize(name)
+    frame=driver.grab()
+    layout=visible(frame)
+    original=layout[1]
+    if not key or key.endswith('…') or key in SYSTEM:
+        raise RuntimeError('会话名称不完整或属于系统入口')
+    if original!=key:
+        target=point(layout,key)
+        if not target: raise RuntimeError('目标会话不在可见列表或名称有歧义')
+        driver.send(frame,target)
+        frame=driver.grab()
+        layout=visible(frame)
+    if layout[1]!=key or not layout[2]:
+        raise RuntimeError('未能确认目标标题与输入区，已跳过')
+    if sum(autochat.matches(n,key) for n,_ in layout[0])>1:
+        raise RuntimeError('存在同名聊天，已跳过')
+    pages=[]
+    steps=min(max(int(steps),0),24)
+    scale=layout[4]
+    offset=0
+    status='已完成'
+    try:
+        for step in range(steps+1):
+            box=layout[2]
+            x,y,r,b=box
+            area=frame[y:b,x:r]
+            if pages and area.shape==pages[-1].shape:
+                diff=np.abs(area[::3,::3].astype('int16')-pages[-1][::3,::3])
+                if (diff>24).mean()<.001: break
+            if step: offset+=1
+            pages.append(area.copy())
+            progress(f'补采历史 · 已核验 {len(pages)} / {steps+1} 帧 · 操作键鼠将中止翻页')
+            if step==steps: break
+            if (len(pages)+1)*area.nbytes>192*1024**2:
+                status='达到本轮画面缓存上限'
+                break
+            driver.send(frame,((x+r)//2,(y+b)//2),120)
+            frame=driver.grab()
+            layout=visible(frame)
+            if layout[1]!=key or layout[2]!=box:
+                status='标题或布局改变，已停止'
+                break
+        if layout[1]==key and layout[2]==box:
+            progress('正在尝试返回原阅读位置…')
+            for _ in range(offset):
+                driver.send(frame,((x+r)//2,(y+b)//2),-120)
+            if original and original!=key:
+                frame=driver.grab()
+                layout=visible(frame)
+                previous=point(layout,original)
+                if layout[1]==key and previous:
+                    driver.send(frame,previous)
+                else: status='原会话不在可见列表，停留在目标聊天'
+    except RuntimeError:
+        if not pages: raise
+        status='操作中断，保留已核验画面'
+    lines=[]
+    for j,area in enumerate(reversed(pages),1):
+        progress(f'正在识别历史消息 · {j} / {len(pages)} 帧')
+        lines.extend(vision.bubble_rows(area,scale))
+    return list(dict.fromkeys(lines)),len(pages),status
