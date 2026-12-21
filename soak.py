@@ -1,7 +1,8 @@
 """Timed regression with synthetic frames only. Never calls Windows capture."""
 from pathlib import Path
 import time, tempfile, traceback
-import tkinter as tk
+from app import application, QWidget
+import sys
 from sample_ui import synthetic
 from app import Desk, CATS, vision, now
 
@@ -11,8 +12,8 @@ def record(*args):
         print(now(),*args,file=f,flush=True)
 
 def run():
-    root=tk.Tk()
-    root.withdraw()
+    qt=application()
+    root=QWidget()
     with tempfile.TemporaryDirectory() as d:
         desk=Desk(root,Path(d)/'data',lease_factory=lambda:None)
         store=desk.store
@@ -24,12 +25,12 @@ def run():
         folder.mkdir()
         desk.folder(str(folder))
         store.set('default',CATS[-1])
-        desk.discover.set(True)
-        desk.delay.set('5')
+        desk.discover.setChecked(True)
+        desk.delay.setCurrentText('5')
         errors=[]
         desk.error=lambda e:errors.append(repr(e))
-        root.report_callback_exception=lambda t,e,b:errors.append(repr(e))
-        desk.toggle.invoke()
+        sys.excepthook=lambda t,e,b:errors.append(repr(e))
+        desk.toggle.click()
         captures=0
         def fake(session=None):
             nonlocal captures
@@ -42,7 +43,7 @@ def run():
         last=-1
         record('start 7200 seconds')
         while time.monotonic()-start<7200:
-            root.update()
+            qt.processEvents()
             if errors: raise RuntimeError(errors)
             step=int((time.monotonic()-start)//60)
             if step!=last:
@@ -56,7 +57,7 @@ def run():
             time.sleep(.08)
         desk.switch()
         while desk.busy:
-            root.update()
+            qt.processEvents()
             time.sleep(.1)
         assert captures>=1000
         assert len(store.files(x))>=110
@@ -65,7 +66,8 @@ def run():
         assert store.db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
         record('PASS',captures,len(store.rows(x)),len(store.files(x)))
         store.db.close()
-        root.destroy()
+        root.close()
+        root.deleteLater()
 if __name__=='__main__':
     try: run()
     except Exception:

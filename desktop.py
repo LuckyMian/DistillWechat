@@ -1,0 +1,408 @@
+"""Qt presentation and interaction primitives for DistillWechat."""
+from PySide6.QtCore import Qt, QRect
+from PySide6.QtGui import QColor, QPainter, QPen, QImage, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
+    QCheckBox, QComboBox, QLineEdit, QPlainTextEdit, QTabWidget, QDialog,
+    QTreeWidget, QTreeWidgetItem, QHeaderView, QSizePolicy, QSplitter,
+    QScrollArea, QFrame, QMessageBox, QFileDialog, QStyledItemDelegate, QStyle,
+)
+from qt_material import apply_stylesheet
+from ledger import CATS
+
+STYLE = """
+QWidget {font: 14px "Microsoft YaHei UI"; color:#e2e8f1; letter-spacing:0px}
+QWidget#panel {background:transparent} QWidget#desk {background:#10151e}
+QWidget#card, QDialog {background:#192230; border-radius:14px}
+QLabel, QCheckBox, QScrollArea, QScrollArea > QWidget > QWidget {background:transparent; border:none}
+QLabel#brand {font-size:22px; font-weight:700; color:#58e2c1}
+QLabel#heading {font-size:19px; font-weight:600}
+QLabel#sub {font-size:13px; color:#9baec4}
+QLabel#status {color:#58e2c1; background:#153c39; border-radius:14px; padding:5px 13px}
+QPushButton, QLineEdit, QComboBox, QPlainTextEdit {
+ background:#192230; border:1px solid #394658; border-radius:8px;
+ padding:6px 11px; height:24px; min-height:21px; color:#dce6f2; text-transform:none}
+QLineEdit, QPlainTextEdit {background:#121b27} QComboBox {padding-right:28px}
+QPushButton:hover, QLineEdit:focus, QComboBox:hover {background:#28394a; border-color:#54ceb1}
+QPushButton#primary {background:#45d5b1;color:#092922;border-color:#45d5b1}
+QPushButton#primary:hover {background:#78e7c9}
+QPushButton:disabled {color:#8796ab;background:#202a39}
+QTabWidget::pane, QTabWidget QStackedWidget, QTabWidget QWidget#panel {border:none;background:#192230}
+QTabBar::tab:top {height:34px;padding:2px 16px}
+QTabBar::tab {background:#192230;color:#a6b6ca;border:none;border-bottom:3px solid #2b3748;padding:10px 15px;min-width:34px}
+QTabBar::tab:selected {color:#5ce3c2;border-color:#48d7b5;font-weight:600}
+QTabBar::tab:hover {background:#243644}
+QTreeWidget {padding:0; background:#192230;border:none;outline:none;alternate-background-color:#1d2837}
+QTreeWidget::item {height:40px;padding:0 6px;border:none}
+QTreeWidget::item:hover {background:#28394d}
+QTreeWidget::item:selected:focus, QTreeWidget::item:selected {selection-color:#a5ffe8;selection-background-color:#18453f;background:#18453f;color:#a5ffe8}
+QHeaderView::section {background:#243041;color:#afc1d7;font-size:13px;height:36px;padding:0 6px;border:none}
+QSplitter::handle {background:transparent}
+QScrollBar:vertical {width:8px;background:transparent}
+QScrollBar::handle:vertical {background:#44556a;border-radius:4px;min-height:30px}
+"""
+
+def application():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+        apply_stylesheet(app, theme='dark_teal.xml', extra={'density_scale':'-2'})
+        app.setStyleSheet(app.styleSheet()+STYLE)
+    return app
+
+
+def panel(parent=None, horizontal=False, margin=0, card=False, stretch=0):
+    widget = QWidget()
+    widget.setObjectName('panel')
+    if card:
+        widget.setObjectName('card')
+    layout = (QHBoxLayout if horizontal else QVBoxLayout)(widget)
+    layout.setContentsMargins(*([margin]*4))
+    layout.setSpacing(8 if horizontal else 12)
+    if parent:
+        parent.addWidget(widget, stretch)
+    layout.container = widget
+    return layout
+
+
+def label(layout, text, role='sub', stretch=0):
+    widget = QLabel(text)
+    widget.setTextFormat(Qt.PlainText)
+    widget.setObjectName(role)
+    if stretch:
+        widget.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    layout.addWidget(widget, stretch)
+    return widget
+
+
+def button(layout, text, callback, primary=False):
+    widget = QPushButton(text)
+    if primary:
+        widget.setObjectName('primary')
+    widget.clicked.connect(lambda: callback())
+    widget.setCursor(Qt.PointingHandCursor)
+    layout.addWidget(widget)
+    return widget
+
+
+def combo(layout, values, value, callback=None):
+    widget = QComboBox()
+    widget.addItems(values)
+    widget.setCurrentText(value)
+    if callback:
+        widget.activated.connect(callback)
+    layout.addWidget(widget)
+    return widget
+
+
+def dialog(parent, title):
+    win = QDialog(parent)
+    win.setWindowTitle(title)
+    win.setAttribute(Qt.WA_DeleteOnClose)
+    layout = QVBoxLayout(win)
+    layout.setContentsMargins(20,20,20,20)
+    layout.setSpacing(12)
+    return win, layout
+
+
+def confirm(title, message):
+    return QMessageBox.question(QApplication.activeWindow(), title, message,
+        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+
+def save_file(initialfile, defaultextension, parent=None):
+    return QFileDialog.getSaveFileName(parent or QApplication.activeWindow(),
+        '另存为', initialfile, f'文件 (*{defaultextension})')[0]
+
+
+class Badge(QStyledItemDelegate):
+    colors = {'不监控':'#9eaebf','重要私聊':'#ffbf77','项目群':'#b5baff',
+              '风险':'#ff938b','催办':'#ffbf77','普通私聊':'#a2b7cf'}
+
+    def paint(self, painter, option, index):
+        text = index.data()
+        if not text:
+            return super().paint(painter, option, index)
+        painter.save()
+        if option.state & QStyle.State_Selected:
+            painter.fillRect(option.rect, QColor('#18453f'))
+        color = QColor(self.colors.get(text.split('、')[0], '#62dcbf'))
+        font = option.font
+        font.setPixelSize(12)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        rect = option.rect.adjusted(6, 8, -4, -8)
+        rect.setWidth(min(rect.width(), metrics.horizontalAdvance(text)+16))
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        background = QColor(color)
+        background.setAlpha(28)
+        painter.setBrush(background)
+        painter.drawRoundedRect(rect,6,6)
+        painter.setPen(color)
+        painter.drawText(rect, Qt.AlignCenter, metrics.elidedText(text,Qt.ElideRight,rect.width()-8))
+        painter.restore()
+
+
+class Table(QTreeWidget):
+    def __init__(self, layout, columns, stretch=-1):
+        super().__init__()
+        self.setRootIsDecorated(False)
+        self.setUniformRowHeights(True)
+        self.setAlternatingRowColors(True)
+        self.setHeaderLabels([name for name, width in columns])
+        self.header().setStretchLastSection(False)
+        for index, (name, width) in enumerate(columns):
+            self.setColumnWidth(index, width)
+            if name.startswith('分类') or name=='事项':
+                self.setItemDelegateForColumn(index, Badge(self))
+        self.header().setSectionResizeMode(stretch % len(columns), QHeaderView.Stretch)
+        self.header().setMinimumSectionSize(62)
+        self.setMinimumWidth(100)
+        layout.addWidget(self, 1)
+        self.rows = {}
+
+    def clear(self):
+        self.rows.clear()
+        super().clear()
+
+    def append(self, values, iid=None):
+        item = QTreeWidgetItem(self, [str(v) for v in values])
+        item.setData(0, Qt.UserRole, iid)
+        self.rows[iid] = item
+        for col, value in enumerate(values):
+            item.setToolTip(col, str(value))
+        return item
+
+    def selected_id(self):
+        items = self.selectedItems()
+        return items[0].data(0, Qt.UserRole) if items else None
+
+    def reveal(self, key):
+        item = self.rows[key]
+        self.setCurrentItem(item)
+        self.scrollToItem(item)
+
+
+class Regions(QLabel):
+    def __init__(self, img, message):
+        super().__init__()
+        self.message = message
+        h,w = img.shape[:2]
+        screen = self.screen().availableGeometry()
+        self.scale_factor = min(1,(screen.width()-100)/w,(screen.height()-220)/h)
+        image = QImage(img.copy().tobytes(),w,h,w*3,QImage.Format_BGR888).copy()
+        self.setPixmap(QPixmap.fromImage(image).scaled(int(w*self.scale_factor),
+            int(h*self.scale_factor),Qt.IgnoreAspectRatio,Qt.SmoothTransformation))
+        self.setFixedSize(self.pixmap().size())
+        self.setCursor(Qt.CrossCursor)
+        self.reset()
+
+    def reset(self):
+        self.boxes = []
+        self.rectangles = []
+        self.drag = None
+        self.message.setText('第 1 步   拖框选中完整聊天标题，避开图标。')
+        self.update()
+
+    def mousePressEvent(self, event):
+        if len(self.boxes)<2:
+            self.drag = QRect(event.position().toPoint(), event.position().toPoint())
+
+    def mouseMoveEvent(self, event):
+        if self.drag is not None:
+            self.drag.setBottomRight(event.position().toPoint())
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if self.drag is None:
+            return
+        self.mouseMoveEvent(event)
+        r = self.drag.normalized().intersected(self.rect())
+        self.drag = None
+        self.update()
+        if r.width()<25 or r.height()<14:
+            return
+        self.rectangles.append(r)
+        self.boxes.append([int(v/self.scale_factor) for v in
+                           (r.left(),r.top(),r.right()+1,r.bottom()+1)])
+        self.message.setText('第 2 步   拖框选中消息区，避开输入框。'
+                             if len(self.boxes)==1 else '请检查两个区域并确认绑定。')
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setPen(QPen(QColor('#48d7b5'),3))
+        for rect in self.rectangles+[self.drag]:
+            if rect is not None:
+                painter.drawRect(rect.normalized())
+        painter.end()
+
+
+def check(layout, text, checked, callback=None):
+    widget = QCheckBox(text)
+    widget.setChecked(checked)
+    if callback:
+        widget.clicked.connect(lambda: callback())
+    layout.addWidget(widget)
+    return widget
+
+
+def build_ui(d):
+    root = d.root
+    root.setObjectName('desk')
+    root.setWindowTitle('DistillWechat   /   微信会话整理')
+    screen = root.screen().availableGeometry()
+    root.resize(min(1280,screen.width()-36), min(820,screen.height()-48))
+    outer = QVBoxLayout(root)
+    outer.setContentsMargins(18,12,18,10)
+    outer.setSpacing(14)
+    bar = panel(outer, True)
+    label(bar,'DistillWechat','brand')
+    label(bar,'  /  微信会话整理')
+    bar.addStretch()
+    d.state = label(bar,'●  已暂停','status')
+    d.view_wx = button(bar,'查看微信',lambda:d.lease and d.lease.show())
+    d.view_wx.setEnabled(False)
+    d.toggle = button(bar,'开始监控',d.switch,True)
+
+    split = QSplitter()
+    split.setChildrenCollapsible(False)
+    split.setHandleWidth(14)
+    outer.addWidget(split,1)
+    side = panel(margin=14,card=True)
+    main = panel(margin=16,card=True)
+    split.addWidget(side.parentWidget())
+    split.addWidget(main.parentWidget())
+    split.setSizes([300,920])
+    split.setStretchFactor(1,1)
+    top = panel(side,True)
+    label(top,'会话','heading')
+    top.addStretch()
+    button(top,'识别微信',d.scan_list,True)
+    button(top,'添加',d.add)
+    d.search = QLineEdit()
+    d.search.setPlaceholderText('搜索会话名称或分类')
+    d.search.setClearButtonEnabled(True)
+    side.addWidget(d.search)
+    d.list = Table(side,[('名称',160),('分类  ▾',86)],0)
+    d.list.itemSelectionChanged.connect(d.select)
+    d.list.itemClicked.connect(d.category_menu)
+    d.search.textChanged.connect(d.refresh)
+    label(side,'新增会话默认分类')
+    d.default = combo(side,CATS,d.store.pref('default',CATS[1]),
+                      lambda _:d.store.set('default',d.default.currentText()))
+
+    heading = panel(main,True)
+    d.title = label(heading,'','heading',1)
+    button(heading,'整理文档',d.report)
+    import os
+    button(heading,'打印预览',lambda:os.startfile(d.store.printable(d.need())))
+    d.cat = combo(heading,CATS,'',d.change)
+    d.tabs = QTabWidget()
+    main.addWidget(d.tabs,1)
+    pages = []
+    for name in ['会话记录','全部待办','图片与附件','窗口采集','本地 AI','诊断']:
+        page = panel()
+        page.setContentsMargins(0,14,0,0)
+        widget = page.parentWidget()
+        if name in ('窗口采集','本地 AI','诊断'):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.setWidget(widget)
+            widget = scroll
+        d.tabs.addTab(widget,name)
+        pages.append(page)
+    log,tasks,assets,capture,ai,debug = pages
+    actions = panel(log,True)
+    button(actions,'录入 / 粘贴',d.paste,True)
+    button(actions,'导入 TXT',d.load)
+    button(actions,'补采历史',d.request_history)
+    button(actions,'完成 / 恢复',d.done)
+    button(actions,'删除记录',d.remove)
+    d.query = QLineEdit()
+    d.query.setPlaceholderText('搜索记录')
+    d.query.setClearButtonEnabled(True)
+    d.query.textChanged.connect(d.details)
+    actions.addWidget(d.query,1)
+    label(log,'按聊天顺序排列  ·  分组为微信时间线索，采为采集时间  ·  双击核对原文')
+    d.entries = Table(log,[('状态',66),('时间',166),('发言人',90),('分类',94),('时间线索',100),('内容',220)])
+    d.entries.itemDoubleClicked.connect(d.view)
+    actions = panel(tasks,True)
+    button(actions,'完成所选',d.done,True)
+    button(actions,'导出汇总',d.export)
+    actions.addStretch()
+    label(actions,'重要私聊优先  ·  双击查看原文')
+    d.tasks = Table(tasks,[('会话',158),('发言人',95),('事项',108),('时间线索',110),('内容',250)])
+    d.tasks.itemDoubleClicked.connect(d.view)
+    actions = panel(assets,True)
+    button(actions,'归档图片 / 文件',d.attach,True)
+    button(actions,'绑定专用目录',d.watch)
+    button(actions,'解除绑定',lambda:d.folder(''))
+    button(actions,'打开目录',d.open_folder)
+    button(actions,'预览',d.view_asset)
+    actions.addStretch()
+    d.watchnote = label(assets,'')
+    d.watchnote.setWordWrap(True)
+    d.assets = Table(assets,[('归档时间',165),('来源',138),('文件',320)])
+
+    d.assets.itemDoubleClicked.connect(d.view_asset)
+    label(capture,'自动识别微信会话','heading')
+    label(capture,'监控时固定微信窗口并禁止手动操作，可点击「查看微信」只读查看。\n自动切换会话可能标为已读。暂停监控可恢复窗口和操作。')
+    d.discover = check(capture,'启动时自动识别，监控时自动添加新会话（关闭后仅使用手动框选）',
+                       d.store.pref('auto_list','1')=='1',d.discovery_setting)
+    d.patrol = check(capture,'没有新消息时逐个补采可见会话（每个会话一次）',False,d.patrol_changed)
+    d.pics = check(capture,'提取图片和表情（所有监控会话，保存可见画面，动图仅截取静帧）',
+                   d.store.pref('preview','1')=='1',d.picture_setting)
+    a = panel(capture,True)
+    for key,attr,title,values,default in [
+        ('seconds','delay','采集间隔（秒）',['2','3','5','10','20','30','60'],'2'),
+        ('depth','depth','补采上翻次数',['0','3','6','12','24'],'6')]:
+        label(a,title)
+        widget = combo(a,values,d.store.pref(key,default))
+        widget.textActivated.connect(lambda value,k=key:d.store.set(k,value))
+        setattr(d,attr,widget)
+    a.addStretch()
+    a = panel(capture,True)
+    button(a,'识别微信',d.scan_list,True)
+    button(a,'高级：手动框选',d.calibrate)
+    button(a,'清除手动设置',lambda:d.bind_conf(''))
+    a.addStretch()
+    d.bound = label(capture,'')
+    label(capture,'文字识别可能误读、拆行或漏读，约定与截止时间请核对。')
+    capture.addStretch()
+
+    label(ai,'本地模型整理','heading')
+    label(ai,'仅连接本机 127.0.0.1 的 Ollama 服务，请使用已下载的离线模型。\n摘要读取所选会话最近 60 条，生成后会写入整理文档，请核对原文。')
+    a = panel(ai,True)
+    label(a,'模型名称')
+    d.model = QLineEdit(d.store.pref('model'))
+    a.addWidget(d.model,1)
+    button(a,'保存设置',d.save_model)
+    button(a,'生成当前摘要',d.summary,True)
+    d.filter = check(ai,'自动用视觉模型筛选项目预览图（需保存设置，模型失败时不保存该图）',
+                     d.store.pref('filter')=='1')
+    d.ai_text = QPlainTextEdit()
+    d.ai_text.setReadOnly(True)
+    ai.addWidget(d.ai_text,1)
+    a = panel(debug,True)
+    import vision
+    button(a,'检测微信窗口',lambda:d.work(vision.find,lambda _:d.status('已核验微信进程、窗口类和句柄')),True)
+    button(a,'单帧统计',d.check_frame)
+    button(a,'离线自检',d.check_offline)
+    button(a,'打开数据目录',lambda:os.startfile(d.store.home))
+    button(a,'载入示例',d.demo)
+    a = panel(debug,True)
+    button(a,'使用说明',d.guide)
+    button(a,'备份到 ZIP',d.backup)
+    button(a,'移除所选会话',d.forget)
+    a.addStretch()
+    label(debug,'诊断日志仅在本次运行中保留，不记录聊天正文。数据目录包含明文记录和附件。')
+    d.console = QPlainTextEdit()
+    d.console.setReadOnly(True)
+    d.console.setMaximumBlockCount(300)
+    debug.addWidget(d.console,1)
+    bottom = panel(outer,True)
+    d.note = label(bottom,'','sub',1)
+    label(bottom,'本地存储  ·  离线 OCR')

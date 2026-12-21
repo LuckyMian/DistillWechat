@@ -104,15 +104,15 @@ class TestStore(unittest.TestCase):
         self.assertIsNone(self.s.chat(i))
 
     def test_backup(self):
-        from app import Desk,tk
+        from app import Desk, application, QWidget
         import zipfile
-        root=tk.Tk()
-        root.withdraw()
+        qt=application()
+        root=QWidget()
         desk=Desk(root,self.home/'archive')
         try:
             desk.demo()
             archive=self.home/'backup.zip'
-            with patch('app.fd.asksaveasfilename',return_value=str(archive)),patch('app.mb.askyesno',return_value=True):
+            with patch('app.save_file',return_value=str(archive)),patch('app.confirm',return_value=True):
                 desk.backup()
             with zipfile.ZipFile(archive) as z:
                 self.assertIn('local.db',z.namelist())
@@ -120,7 +120,8 @@ class TestStore(unittest.TestCase):
                 self.assertIsNone(z.testzip())
         finally:
             desk.store.db.close()
-            root.destroy()
+            root.close()
+            root.deleteLater()
 
     def test_auto_list(self):
         from sample_ui import synthetic
@@ -150,17 +151,17 @@ class TestStore(unittest.TestCase):
         self.assertEqual(autochat.resolve(['原会话'],'原会话',rows),(i,'项目群'))
 
     def test_auto_monitor(self):
-        from app import Desk,tk
+        from app import Desk, application, QWidget
         from sample_ui import synthetic
-        root=tk.Tk()
-        root.withdraw()
+        qt=application()
+        root=QWidget()
         desk=Desk(root,self.home/'monitor',lease_factory=lambda:None)
         try:
             def immediate(fn,callback): callback(fn())
             desk.work=immediate
             with patch('vision.grab',return_value=synthetic('模拟项目','请明天提交修改方案')):
                 desk.scan_list(startup=True)
-                self.assertEqual(len(desk.list.get_children()),3)
+                self.assertEqual(len(desk.list.rows),3)
                 i=desk.store.add('模拟项目')
                 self.assertFalse(desk.store.rows(i))
                 desk.switch()
@@ -175,7 +176,8 @@ class TestStore(unittest.TestCase):
                     spy.assert_not_called()
         finally:
             desk.store.db.close()
-            root.destroy()
+            root.close()
+            root.deleteLater()
 
     def test_sidebar_summary(self):
         from sample_ui import synthetic
@@ -418,15 +420,15 @@ class TestStore(unittest.TestCase):
 
     def test_window_lifecycle(self):
         from unittest.mock import Mock
-        from app import Desk,tk
-        root=tk.Tk()
-        root.withdraw()
+        from app import Desk, application, QWidget
+        qt=application()
+        root=QWidget()
         guard=Mock()
         desk=Desk(root,self.home/'guard',lease_factory=lambda:guard)
         try:
             desk.switch()
             self.assertTrue(desk.running)
-            desk.view_wx.invoke()
+            desk.view_wx.click()
             guard.show.assert_called_once()
             guard.pulse.return_value=False
             desk.tick()
@@ -434,7 +436,8 @@ class TestStore(unittest.TestCase):
             self.assertFalse(desk.running)
         finally:
             desk.store.db.close()
-            root.destroy()
+            root.close()
+            root.deleteLater()
 
     def test_media_frames(self):
         from sample_ui import media_sample
@@ -482,11 +485,11 @@ class TestStore(unittest.TestCase):
         self.assertEqual(count,1)
 
     def test_media_ui(self):
-        from app import Desk,tk
+        from app import Desk, application, QWidget
         from sample_ui import media_sample
         from chat_media import extract
-        root=tk.Tk()
-        root.withdraw()
+        qt=application()
+        root=QWidget()
         desk=Desk(root,self.home/'media',lease_factory=lambda:None)
         try:
             i=desk.store.add('测试会话')
@@ -494,14 +497,43 @@ class TestStore(unittest.TestCase):
             desk.store.store_capture(i,[('',p.marker) for p in clips],clips)
             desk.refresh()
             self.assertEqual(len(desk.thumbnails),3)
-            self.assertEqual(len(desk.assets.get_children()),3)
-            desk.entries.selection_set(desk.entries.get_children()[0])
+            self.assertEqual(len(desk.assets.rows),3)
+            desk.entries.reveal(next(iter(desk.entries.rows)))
             with patch.object(desk,'preview_image') as view:
                 desk.view(None)
                 view.assert_called_once()
-            desk.assets.selection_set(desk.assets.get_children()[0])
+            desk.assets.reveal(next(iter(desk.assets.rows)))
             desk.view_asset()
-            self.assertTrue(any(isinstance(c,tk.Toplevel) for c in root.winfo_children()))
+            from PySide6.QtWidgets import QDialog
+            self.assertTrue(root.findChild(QDialog).isVisible())
         finally:
             desk.store.db.close()
-            root.destroy()
+            root.close()
+            root.deleteLater()
+
+    def test_qt_navigation(self):
+        from app import Desk, application, QWidget
+        qt=application()
+        root=QWidget()
+        desk=Desk(root,self.home/'navigation')
+        try:
+            desk.demo()
+            self.assertEqual(desk.tabs.count(),6)
+            desk.search.setText('小林')
+            self.assertEqual(desk.list.topLevelItemCount(),1)
+            self.assertIn('小林',desk.title.text())
+            desk.query.setText('报价单')
+            self.assertEqual(desk.entries.topLevelItemCount(),1)
+            desk.search.clear()
+            desk.list.reveal(next(k for k,row in desk.list.rows.items() if '展厅' in row.text(0)))
+            self.assertEqual(desk.query.text(),'')
+            self.assertEqual(desk.entries.topLevelItemCount(),3)
+            desk.tabs.setCurrentIndex(1)
+            count=desk.tasks.topLevelItemCount()
+            desk.tasks.setCurrentItem(desk.tasks.topLevelItem(0))
+            desk.done()
+            self.assertEqual(desk.tasks.topLevelItemCount(),count-1)
+        finally:
+            desk.store.db.close()
+            root.close()
+            root.deleteLater()

@@ -2,10 +2,14 @@ import multiprocessing as mp
 if __name__=='__main__':
     mp.freeze_support()
 
-import sys, os, json, ctypes, time, queue, threading, traceback, tempfile
+import sys, os, json, time, queue, threading, traceback, tempfile
 from pathlib import Path
-import tkinter as tk
-from tkinter import ttk, filedialog as fd, messagebox as mb, simpledialog
+from PySide6.QtCore import Qt, QTimer, QSignalBlocker
+from PySide6.QtGui import QCursor, QIcon, QPixmap
+from PySide6.QtWidgets import (QWidget, QMenu, QLineEdit, QPlainTextEdit,
+                               QInputDialog, QFileDialog, QMessageBox)
+from desktop import (application, build_ui, confirm, save_file, button, combo,
+                     dialog, label, panel, Regions)
 from ledger import Store, CATS, EXT, IMAGE_TYPES, now
 from chat_media import marker_key
 import vision
@@ -14,38 +18,6 @@ import history_capture as history
 from window_lease import Lease
 import localai
 
-BG='#F2F5F8'
-INK='#162D43'
-GREEN='#087B66'
-MUTED='#50677A'
-WHITE='#FFFFFF'
-
-def label(p,s,size=10,color=INK,bold=False,**opts):
-    return tk.Label(p,text=s,font=('Microsoft YaHei UI',size,'bold' if bold else 'normal'),bg=p['bg'],fg=color,**opts)
-
-def row(p,bg=None,**pack):
-    f=tk.Frame(p,bg=bg or p['bg'])
-    f.pack(fill='x',**pack)
-    return f
-
-def button(p,s,fn,primary=False,side='left'):
-    b=tk.Button(p,text=s,command=fn,bg=GREEN if primary else '#E5EDF3',fg=WHITE if primary else INK,
-                activebackground='#BDDAD6',relief='flat',bd=0,padx=11,pady=6,cursor='hand2')
-    b.pack(side=side,padx=(0,6))
-    return b
-
-def table(p,cols):
-    f=tk.Frame(p,bg=WHITE)
-    f.pack(fill='both',expand=True)
-    t=ttk.Treeview(f,show='headings',columns=[a for a,b in cols],selectmode='browse')
-    for a,b in cols:
-        t.heading(a,text=a,anchor='w')
-        t.column(a,width=b,minwidth=40,stretch=b>=180)
-    scroll=ttk.Scrollbar(f,command=t.yview)
-    t.configure(yscrollcommand=scroll.set)
-    scroll.pack(side='right',fill='y')
-    t.pack(fill='both',expand=True)
-    return t
 
 class Desk:
     def __init__(self,root,home,lease_factory=Lease):
@@ -66,171 +38,21 @@ class Desk:
         self.events=queue.Queue()
         self.scanned={}
         self.reviewed={}
-        root.title('DistillWechat   /   微信会话整理')
-        root.geometry(f'{min(1180,root.winfo_screenwidth()-40)}x{min(760,root.winfo_screenheight()-95)}')
-        root.minsize(960,620)
-        root.configure(bg=BG)
-        root.option_add('*Font',('Microsoft YaHei UI',10))
-        style=ttk.Style()
-        style.theme_use('clam')
-        style.configure('Treeview',rowheight=34,background=WHITE,fieldbackground=WHITE,foreground=INK,borderwidth=0,font=('Microsoft YaHei UI',10))
-        style.configure('Treeview.Heading',background='#EAF0F5',foreground=MUTED,relief='flat',padding=7)
-        style.map('Treeview',background=[('selected','#CDECE4')],foreground=[('selected',INK)])
-        style.configure('TNotebook',borderwidth=0,background=BG)
-        style.configure('TNotebook.Tab',padding=(15,9),font=('Microsoft YaHei UI',10))
-        style.map('TNotebook.Tab',background=[('selected',WHITE)],foreground=[('selected',GREEN)])
-        bar=row(root,INK)
-        label(bar,'DistillWechat',19,WHITE,True).pack(side='left',padx=(22,12),pady=14)
-        label(bar,'微信会话整理    /    本机工作区',10,'#C4D4DF').pack(side='left')
-        self.toggle=button(bar,'开始监控',self.switch,True,'right')
-        self.view_wx=button(bar,'查看微信',lambda:self.lease and self.lease.show(),False,'right')
-        self.view_wx.config(state='disabled')
-        self.state=label(bar,'●  已暂停',10,'#A8E5D3')
-        self.state.pack(side='right',padx=16)
-        bottom=tk.Frame(root,bg=BG)
-        bottom.pack(side='bottom',fill='x',padx=18,pady=8)
-        self.note=label(bottom,'',9,MUTED)
-        self.note.pack(side='left')
-        label(bottom,'本地存储  ·  离线 OCR',9,GREEN).pack(side='right')
-        side=tk.Frame(root,bg=WHITE,width=252)
-        side.pack(side='left',fill='y',padx=(16,12),pady=(16,0))
-        side.pack_propagate(False)
-        top=row(side,padx=12,pady=14)
-        label(top,'会话',14,INK,True).pack(side='left')
-        button(top,'添加',self.add,False,'right')
-        button(top,'识别微信',self.scan_list,True,'right')
-        self.search=tk.StringVar()
-        search=ttk.Entry(side,textvariable=self.search)
-        search.pack(fill='x',padx=12,ipady=4)
-        self.search.trace_add('write',lambda *_:self.refresh())
-        label(side,'按名称搜索 · 点击分类可修改',9,MUTED).pack(anchor='w',padx=12,pady=(2,8))
-        self.default=ttk.Combobox(side,values=CATS,state='readonly')
-        self.default.set(self.store.pref('default',CATS[1]))
-        self.default.pack(side='bottom',fill='x',padx=12,pady=(0,18))
-        self.default.bind('<<ComboboxSelected>>',lambda _:self.store.set('default',self.default.get()))
-        label(side,'新增会话默认分类',9,MUTED).pack(side='bottom',anchor='w',padx=12,pady=6)
-        self.list=table(side,[('名称',138),('分类',86)])
-        self.list.bind('<<TreeviewSelect>>',self.select)
-        self.list.bind('<Button-1>',self.category_menu)
-        main=tk.Frame(root,bg=BG)
-        main.pack(fill='both',expand=True,padx=(0,16),pady=(16,0))
-        heading=row(main,pady=(0,14))
-        self.title=label(heading,'',16,INK,True)
-        self.title.pack(side='left')
-        self.cat=ttk.Combobox(heading,values=CATS,state='readonly',width=11)
-        self.cat.pack(side='right',padx=4)
-        self.cat.bind('<<ComboboxSelected>>',self.change)
-        button(heading,'打印预览',lambda:os.startfile(self.store.printable(self.need())),False,'right')
-        button(heading,'整理文档',self.report,False,'right')
-        self.tabs=ttk.Notebook(main)
-        self.tabs.pack(fill='both',expand=True)
-        self.pages=[]
-        for title in ['会话记录','全部待办','图片与附件','窗口采集','本地 AI','诊断']:
-            f=tk.Frame(self.tabs,bg=WHITE,padx=16,pady=14)
-            self.tabs.add(f,text=title)
-            self.pages.append(f)
-        log,tasks,assets,capture,ai,debug=self.pages
-        actions=row(log,pady=(0,12))
-        button(actions,'录入 / 粘贴',self.paste,True)
-        button(actions,'导入 TXT',self.load)
-        button(actions,'补采历史',self.request_history,True)
-        button(actions,'标记完成 / 恢复',self.done)
-        button(actions,'删除记录',self.remove)
-        self.query=tk.StringVar()
-        ttk.Entry(actions,textvariable=self.query,width=17).pack(side='right',ipady=4)
-        label(actions,'搜索 ',9,MUTED).pack(side='right')
-        self.query.trace_add('write',lambda *_:self.details())
-        label(log,'从上到下按聊天顺序显示。「分组」为微信时间线索，「采」为采集时间。双击可核对。',9,MUTED).pack(anchor='w',pady=(0,8))
-        self.entries=table(log,[('状态',58),('时间',166),('发言人',94),('分类',100),('时间线索',104),('内容',220)])
-        self.entries.bind('<Double-1>',self.view)
-        actions=row(tasks,pady=(0,12))
-        button(actions,'完成所选',self.done,True)
-        button(actions,'导出汇总',self.export)
-        label(actions,'重要私聊优先  ·  双击查看原文',9,MUTED).pack(side='right')
-        self.tasks=table(tasks,[('会话',130),('发言人',100),('事项',100),('时间线索',116),('内容',250)])
-        self.tasks.bind('<Double-1>',self.view)
-        actions=row(assets)
-        button(actions,'归档图片 / 文件',self.attach,True)
-        button(actions,'绑定专用目录',self.watch)
-        button(actions,'解除绑定',lambda:self.folder(''))
-        button(actions,'打开目录',self.open_folder)
-        button(actions,'预览',self.view_asset)
-        self.watchnote=label(assets,'',9,MUTED,wraplength=640,justify='left')
-        self.watchnote.pack(anchor='w',pady=12)
-        self.assets=table(assets,[('归档时间',154),('来源',135),('文件',320)])
-        self.assets.bind('<Double-1>',self.view_asset)
-        for tree in (self.entries,self.assets):
-            tree.configure(show='tree headings')
-            tree.column('#0',width=43,minwidth=40,stretch=False,anchor='center')
-            tree.heading('#0',text='图')
+        build_ui(self)
         self.thumbnails={}
-        label(capture,'自动识别微信会话',15,INK,True).pack(anchor='w')
-        for line in ['监控中固定微信主窗口大小并禁止手动操作。「查看微信」可调到前面只读查看。',
-                     '发现可见会话有新消息时自动切换，可能标为已读。暂停监控可恢复窗口和操作。']:
-            label(capture,line,10,MUTED).pack(anchor='w',pady=5)
-        self.patrol=tk.BooleanVar(value=False)
-        tk.Checkbutton(capture,text='没有新消息时也逐个补采可见会话（每个会话一次）',
-            variable=self.patrol,command=self.patrol_changed,bg=WHITE,fg=INK).pack(anchor='w',pady=5)
-        a=row(capture,pady=16)
-        button(a,'识别微信',self.scan_list,True)
-        button(a,'高级：手动框选',self.calibrate)
-        button(a,'清除手动设置',lambda:self.bind_conf(''))
-        self.bound=label(capture,'',10,GREEN)
-        self.bound.pack(anchor='w')
-        self.pics=tk.BooleanVar(value=self.store.pref('preview','1')=='1')
-        tk.Checkbutton(capture,text='提取图片和表情（所有监控会话，保存可见画面，动图仅截取静帧）',variable=self.pics,
-                       command=self.picture_setting,bg=WHITE,fg=INK).pack(anchor='w',pady=12)
-        a=row(capture)
-        label(a,'采集间隔（秒）  ').pack(side='left')
-        self.delay=ttk.Combobox(a,values=['2','3','5','10','20','30','60'],state='readonly',width=7)
-        self.delay.set(self.store.pref('seconds','2'))
-        self.delay.pack(side='left')
-        self.delay.bind('<<ComboboxSelected>>',lambda _:self.store.set('seconds',self.delay.get()))
-        label(a,'    补采上翻次数  ').pack(side='left')
-        self.depth=ttk.Combobox(a,values=['0','3','6','12','24'],state='readonly',width=5)
-        self.depth.set(self.store.pref('depth','6'))
-        self.depth.pack(side='left')
-        self.depth.bind('<<ComboboxSelected>>',lambda _:self.store.set('depth',self.depth.get()))
-        self.discover=tk.BooleanVar(value=self.store.pref('auto_list','1')=='1')
-        tk.Checkbutton(capture,text='启动时自动识别，监控时自动添加新会话（关闭后仅使用手动框选）',
-            variable=self.discover,command=self.discovery_setting,bg=WHITE,fg=INK).pack(anchor='w',pady=8)
-        label(capture,'文字识别可能误读、拆行或漏读，约定与截止时间请核对。',9,MUTED,wraplength=660,justify='left').pack(anchor='w')
-        label(ai,'本地模型整理',15,INK,True).pack(anchor='w')
-        label(ai,'可选功能。仅连接本机 127.0.0.1 的 Ollama 服务。请使用已下载的离线模型。\n摘要读取所选会话最近 60 条，视觉筛选仅处理已启用预览归档的项目群。',10,MUTED,justify='left').pack(anchor='w',pady=10)
-        a=row(ai,pady=6)
-        label(a,'模型名称   ').pack(side='left')
-        self.model=ttk.Entry(a,width=26)
-        self.model.insert(0,self.store.pref('model'))
-        self.model.pack(side='left',padx=6,ipady=4)
-        button(a,'保存设置',self.save_model)
-        button(a,'生成当前摘要',self.summary,True)
-        self.filter=tk.BooleanVar(value=self.store.pref('filter')=='1')
-        tk.Checkbutton(ai,text='自动用视觉模型筛选项目预览图（需保存设置，模型失败时不保存该图）',
-            variable=self.filter,bg=WHITE,fg=INK).pack(anchor='w',pady=6)
-        label(ai,'AI 草稿需核对。生成后会写入当前会话的整理文档，新增记录后请重新生成。',9,MUTED).pack(anchor='w')
-        self.ai_text=tk.Text(ai,wrap='word',relief='flat',bg=BG,fg=INK,padx=12,pady=12,state='disabled')
-        self.ai_text.pack(fill='both',expand=True,pady=8)
-        a=row(debug,pady=(0,10))
-        button(a,'检测微信窗口',lambda:self.work(vision.find,lambda _:self.status('已核验微信进程、窗口类和句柄')),True)
-        button(a,'单帧统计',lambda:self.work(lambda:frame_stats(self.capture),self.status))
-        button(a,'离线自检',lambda:self.work(selftest,self.status))
-        button(a,'打开数据目录',lambda:os.startfile(self.store.home))
-        button(a,'载入示例',self.demo)
-        label(debug,'诊断日志仅在本次运行中保留，不记录聊天正文。数据目录包含明文记录和附件。',9,MUTED,wraplength=680).pack(anchor='w',pady=6)
-        tools=row(debug,pady=(0,10))
-        button(tools,'使用说明',self.guide)
-        button(tools,'备份到 ZIP',self.backup)
-        button(tools,'移除所选会话',self.forget)
-        self.console=tk.Text(debug,bg=INK,fg='#CEE9E6',padx=14,pady=14,relief='flat',state='disabled')
-        self.console.pack(fill='both',expand=True)
-        root.report_callback_exception=lambda t,e,b:self.error(e)
         self.refresh()
         self.status('开始监控将锁定微信主窗口并自动切换新消息，可能标为已读。暂停监控可解锁。')
-        root.after(100,self.pump)
-        root.after(500,self.tick)
+        QTimer.singleShot(100,root,self.pump)
+        QTimer.singleShot(500,root,self.tick)
+
+    def check_frame(self):
+        self.work(lambda:frame_stats(self.capture),self.status)
+
+    def check_offline(self):
+        self.work(selftest,self.status)
 
     def guide(self):
-        mb.showinfo('DistillWechat · 使用说明',
+        QMessageBox.information(self.root,'DistillWechat · 使用说明',
             '① 启动时自动识别微信可见会话。点击左侧分类即可修改。不监控会话不会整理正文。\n\n'
             '② 粘贴文字或导入 TXT。支持“2026-12-20 15:20 小林：明天开会”。双击记录可修正。\n\n'
             '③ 开始监控后自动匹配当前标题和消息区，微信主窗口会被锁定并调整尺寸，自动切换可能标为已读。「查看微信」只读查看，暂停即可恢复操作。\n\n'
@@ -241,13 +63,13 @@ class Desk:
     def backup(self):
         import zipfile
         if self.running or self.busy: raise ValueError('请先暂停监控并等待当前任务结束')
-        name=fd.asksaveasfilename(initialfile='DistillWechat备份-'+now()[:10]+'.zip',defaultextension='.zip')
+        name=save_file(initialfile='DistillWechat备份-'+now()[:10]+'.zip',defaultextension='.zip')
         if not name: return
         dst=Path(name).resolve()
         home=self.store.home
         if dst.is_relative_to(home.resolve()): raise ValueError('请选择数据目录之外的位置')
         if dst.exists(): raise ValueError('请使用新文件名，避免覆盖旧备份')
-        if not mb.askyesno('明文备份','将包含所有会话、设置和归档附件。请保存在可信位置。继续？'): return
+        if not confirm('明文备份','将包含所有会话、设置和归档附件。请保存在可信位置。继续？'): return
         import sqlite3
         with tempfile.TemporaryDirectory() as tmp:
             db=sqlite3.connect(Path(tmp)/'local.db')
@@ -265,99 +87,92 @@ class Desk:
         i=self.current
         if not i: raise ValueError('请选择会话')
         c=self.store.chat(i)
-        if not mb.askyesno('移除会话',f"删除「{c['name']}」的本地记录、设置、报告和归档副本？不会改动微信和原文件。此操作不能撤销。",default='no'): return
+        if not confirm('移除会话',f"删除「{c['name']}」的本地记录、设置、报告和归档副本？不会改动微信和原文件。此操作不能撤销。"): return
         self.store.forget(i)
         self.refresh()
         self.status('已移除本地会话。若启用自动发现，同一标题可能重新登记。')
 
     def status(self,msg):
-        self.note.config(text=str(msg)[:86])
-        self.console.config(state='normal')
-        self.console.insert('end',now()+'   '+str(msg)+'\n')
-        if int(self.console.index('end').split('.')[0])>300: self.console.delete('1.0','50.0')
-        self.console.see('end')
-        self.console.config(state='disabled')
+        self.note.setText(str(msg)[:86])
+        self.console.appendPlainText(now()+'   '+str(msg))
 
     def error(self,e):
         self.status('操作失败 · '+type(e).__name__)
-        mb.showerror('未完成',str(e)[:300])
+        QMessageBox.critical(self.root,'未完成',str(e)[:300])
 
     def refresh(self):
-        self.list.delete(*self.list.get_children())
+        blocker=QSignalBlocker(self.list)
+        self.list.clear()
         for c in self.store.db.execute('SELECT * FROM chats ORDER BY name'):
-            if self.search.get().lower() in (c['name']+c['cat']).lower():
+            if self.search.text().lower() in (c['name']+c['cat']).lower():
                 mark='● ' if c['id'] in self.unread and c['cat']!=CATS[-1] else ''
-                self.list.insert('','end',iid=str(c['id']),values=(mark+c['name'],c['cat']))
-        ids=self.list.get_children()
+                self.list.append((mark+c['name'],c['cat']),str(c['id']))
+        ids=list(self.list.rows)
         if str(self.current) not in ids: self.current=int(ids[0]) if ids else None
         if self.current:
-            self.list.selection_set(str(self.current))
-            self.list.see(str(self.current))
+            self.list.reveal(str(self.current))
         self.details()
 
-    def select(self,_):
-        if self.list.selection():
-            i=int(self.list.selection()[0])
-            if self.current!=i:
-                self.current=i
-                self.query.set('')
+    def select(self):
+        key=self.list.selected_id()
+        if key and self.current!=int(key):
+            self.current=int(key)
+            with QSignalBlocker(self.query):
+                self.query.clear()
+            self.details()
 
     def details(self):
         c=self.store.chat(self.current)
-        self.ai_text.config(state='normal')
-        self.ai_text.delete('1.0','end')
+        self.ai_text.clear()
         if c and c['cat']!=CATS[-1]:
             from digest_report import key_points,line
             points=key_points(self.store.rows(self.current),c['cat']==CATS[0])
             text=self.store.pref('summary'+str(self.current)) or '尚未生成模型摘要'
             if points: text+='\n\n离线要点（原文摘录）\n\n'+'\n\n'.join(line(r) for r in points)
-            self.ai_text.insert('1.0',text)
-        self.ai_text.config(state='disabled')
-        self.title.config(text=c['name'][:13] if c else '等待识别微信')
-        self.cat.set(c['cat'] if c else '')
-        self.cat.config(state='readonly' if c else 'disabled')
-        selected=self.entries.selection()
-        view=self.entries.yview()
-        for t in [self.entries,self.tasks,self.assets]: t.delete(*t.get_children())
-        self.bound.config(text='自动识别已启用 · 无需框选' if self.discover.get() else
+            self.ai_text.setPlainText(text)
+        self.title.setText(c['name'] if c else '等待识别微信')
+        self.cat.setCurrentIndex(self.cat.findText(c['cat']) if c else -1)
+        self.cat.setEnabled(bool(c))
+        self.title.setToolTip(self.title.text())
+        selected=self.entries.selected_id()
+        scroll=self.entries.verticalScrollBar()
+        view=scroll.value() if scroll.value()<scroll.maximum() else None
+        for t in [self.entries,self.tasks,self.assets]: t.clear()
+        self.bound.setText('自动识别已启用 · 无需框选' if self.discover.isChecked() else
                           ('已手动绑定' if c and c['config'] else '手动模式 · 未绑定'))
-        self.watchnote.config(text='双击图片或表情预览并另存。项目群可额外绑定专用目录，自动复制已有及新增文件。\n'+(c['folder'] if c and c['folder'] else '未绑定目录'))
+        self.watchnote.setText('双击图片或表情预览并另存。项目群可额外绑定专用目录，自动复制已有及新增文件。\n'+(c['folder'] if c and c['folder'] else '未绑定目录'))
         if c and c['cat']!=CATS[-1]:
             for r in self.store.rows(self.current):
-                if self.query.get().lower() in (r['body']+r['tags']+r['author']).lower():
+                if self.query.text().lower() in (r['body']+r['tags']+r['author']).lower():
                     state='摘要' if r['source'].startswith('列表摘要') else '分组' if '微信分组时间' in r['source'] else '·'
                     if marker_key(r['body']): state=r['body'][1:3]
                     stamp=('采 ' if '采集时间' in r['source'] else '')+r['stamp']
-                    self.entries.insert('','end',iid=str(r['id']),values=('完成' if r['done'] else state,stamp,r['author'],r['tags'],r['due'],r['body']))
-            if selected and self.entries.exists(selected[0]):
-                self.entries.selection_set(selected[0])
-                self.entries.see(selected[0])
-            elif view and view[-1]<.999:
-                self.entries.yview_moveto(view[0])
-            elif self.entries.get_children():
-                self.entries.see(self.entries.get_children()[-1])
+                    self.entries.append(('完成' if r['done'] else state,stamp,r['author'],r['tags'],r['due'],r['body']),str(r['id']))
+            if selected in self.entries.rows:
+                self.entries.reveal(selected)
+            elif view is not None:
+                self.entries.doItemsLayout()
+                scroll.setValue(view)
+            else:
+                self.entries.scrollToBottom()
             files=self.store.files(self.current)
             recent={f['key'][:12] for f in files[:150]}
             self.thumbnails={key:pic for key,pic in self.thumbnails.items() if key in recent}
             for f in files:
                 key=f['key'][:12]
                 if key in recent and '快照' in f['source'] and key not in self.thumbnails:
-                    from PIL import Image,ImageTk
-                    try:
-                        with Image.open(self.store.directory(self.current)/f['path']) as img:
-                            img.thumbnail((30,30))
-                            self.thumbnails[key]=ImageTk.PhotoImage(img)
-                    except OSError: pass
-                self.assets.insert('','end',iid=str(f['id']),image=self.thumbnails.get(key,''),
-                                   values=(f['stamp'],f['source'],Path(f['path']).name[13:]))
-            for item in self.entries.get_children():
-                key=marker_key(self.entries.set(item,'内容'))
-                if key in self.thumbnails: self.entries.item(item,image=self.thumbnails[key])
+                    path=self.store.directory(self.current)/f['path']
+                    self.thumbnails[key]=QIcon(str(path))
+                row=self.assets.append((f['stamp'],f['source'],Path(f['path']).name[13:]),str(f['id']))
+                if key in self.thumbnails: row.setIcon(0,self.thumbnails[key])
+            for item in self.entries.rows.values():
+                key=marker_key(item.text(5))
+                if key in self.thumbnails: item.setIcon(5,self.thumbnails[key])
         else: self.thumbnails.clear()
         for r in self.store.db.execute("""SELECT e.*,c.name FROM entries e JOIN chats c ON e.chat=c.id
             WHERE c.cat!='不监控' AND done=0 AND (tags LIKE '%催办%' OR tags LIKE '%约定%' OR tags LIKE '%待办%' OR tags LIKE '%修改%' OR tags LIKE '%风险%')
             ORDER BY c.cat='重要私聊' DESC,stamp DESC"""):
-            self.tasks.insert('','end',iid=str(r['id']),values=(r['name'],r['author'],r['tags'],r['due'],r['body']))
+            self.tasks.append((r['name'],r['author'],r['tags'],r['due'],r['body']),str(r['id']))
 
     def need(self,project=False):
         c=self.store.chat(self.current)
@@ -366,32 +181,28 @@ class Desk:
         return self.current
 
     def add(self):
-        name=simpledialog.askstring('添加会话','会话名称（建议与微信标题一致）')
+        name,ok=QInputDialog.getText(self.root,'添加会话','会话名称（建议与微信标题一致）')
+        if not ok: return
         if name and name.strip():
             i=self.store.add(name)
-            self.search.set('')
+            self.search.setText('')
             self.current=i
             self.refresh()
 
-    def category_menu(self,event):
-        item=self.list.identify_row(event.y)
-        if not item or self.list.identify_column(event.x)!='#2': return
-        self.list.selection_set(item)
-        self.select(None)
-        menu=tk.Menu(self.root,tearoff=False)
-        def choose(cat):
-            self.current=int(item)
-            self.cat.set(cat)
+    def category_menu(self,item,column):
+        if column!=1: return
+        key=item.data(0,Qt.UserRole)
+        menu=QMenu(self.root)
+        for cat in CATS: menu.addAction(cat)
+        action=menu.exec(QCursor.pos())
+        if action and key==str(self.current):
+            self.cat.setCurrentText(action.text())
             self.change(None)
-        for cat in CATS:
-            menu.add_command(label=cat,command=lambda cat=cat:choose(cat))
-        try: menu.tk_popup(event.x_root,event.y_root)
-        finally: menu.grab_release()
-        return 'break'
+        menu.deleteLater()
 
     def change(self,_):
         i=self.current
-        cat=self.cat.get()
+        cat=self.cat.currentText()
         self.generation+=1
         self.store.category(i,cat)
         self.store.set('summary'+str(i),'')
@@ -403,22 +214,21 @@ class Desk:
 
     def paste(self):
         i=self.need()
-        w=tk.Toplevel(self.root)
-        w.title('录入到 '+self.store.chat(i)['name'])
-        w.config(bg=WHITE,padx=18,pady=18)
-        label(w,'每行一条，例如  2026-12-20 14:30 小林：明天下午三点开会').pack(anchor='w')
-        t=tk.Text(w,width=65,height=14,undo=True)
-        t.pack(pady=14)
+        w,layout=dialog(self.root,'录入到 '+self.store.chat(i)['name'])
+        label(layout,'每行一条，例如  2026-12-20 14:30 小林：明天下午三点开会')
+        t=QPlainTextEdit()
+        t.setMinimumSize(530,260)
+        layout.addWidget(t)
         def save():
-            self.ingest(i,t.get('1.0','end'))
-            w.destroy()
-        button(w,'保存并整理',save,True)
-        w.grab_set()
-        t.focus_set()
+            self.ingest(i,t.toPlainText())
+            w.accept()
+        button(layout,'保存并整理',save,True)
+        w.open()
+        t.setFocus()
 
     def load(self):
         i=self.need()
-        p=fd.askopenfilename(filetypes=[('聊天文本','*.txt *.md')])
+        p=QFileDialog.getOpenFileName(self.root,'导入聊天文本','','聊天文本 (*.txt *.md)')[0]
         if p:
             try: text=Path(p).read_text(encoding='utf-8-sig')
             except UnicodeDecodeError: text=Path(p).read_text(encoding='gb18030')
@@ -431,42 +241,41 @@ class Desk:
         self.status(f'新增 {n} 条，已跳过重复或空白内容')
 
     def selected(self):
-        t=self.tasks if self.tabs.index('current')==1 else self.entries
-        if not t.selection(): raise ValueError('请先选择一条记录')
-        return self.store.db.execute('SELECT * FROM entries WHERE id=?',(t.selection()[0],)).fetchone()
+        t=self.tasks if self.tabs.currentIndex()==1 else self.entries
+        if not t.selected_id(): raise ValueError('请先选择一条记录')
+        return self.store.db.execute('SELECT * FROM entries WHERE id=?',(t.selected_id(),)).fetchone()
 
     def view(self,_):
         r=self.selected()
         media=self.store.linked_media(r['chat'],r['body'])
         if media: return self.preview_image(media)
-        w=tk.Toplevel(self.root)
-        w.title('记录 #'+str(r['id'])+' · '+self.store.chat(r['chat'])['name'])
-        w.config(bg=WHITE,padx=18,pady=18)
-        label(w,'来源  '+r['source']+'    /    '+r['tags'],10,MUTED).pack(anchor='w')
+        w,layout=dialog(self.root,'记录 #'+str(r['id'])+' · '+self.store.chat(r['chat'])['name'])
+        w.setMinimumWidth(550)
+        label(layout,'来源  '+r['source']+'    /    '+r['tags'])
         fields=[]
-        for labeltext,key in [('发言人','author'),('记录时间','stamp'),('时间线索或确认的截止日期','due'),('正文','body')]:
-            label(w,labeltext).pack(anchor='w',pady=(8,3))
-            field=ttk.Entry(w,width=62)
-            field.insert(0,r[key])
-            field.pack(ipady=4)
+        for title,key in [('发言人','author'),('记录时间','stamp'),('时间线索或确认的截止日期','due'),('正文','body')]:
+            label(layout,title)
+            field=QLineEdit(r[key])
+            layout.addWidget(field)
             fields.append(field)
-        label(w,'事项分类（保存后以人工标记为准）').pack(anchor='w',pady=(8,3))
-        tag=ttk.Combobox(w,values=['修改','进度','风险','约定','催办','待办','记录'],state='readonly')
-        tag.set(r['tags'])
-        tag.pack(anchor='w',pady=(0,14))
+        label(layout,'事项分类（保存后以人工标记为准）')
+        tags=['修改','进度','风险','约定','催办','待办','记录']
+        if r['tags'] not in tags: tags.append(r['tags'])
+        tag=combo(layout,tags,r['tags'])
         def save():
-            vals=[f.get().strip() for f in fields]
+            vals=[f.text().strip() for f in fields]
             if not vals[-1]: raise ValueError('正文不能为空')
             with self.store.db:
-                self.store.db.execute("UPDATE entries SET author=?,stamp=?,due=?,body=?,tags=?,source='人工核对',display_order=NULL WHERE id=?",(*vals,tag.get(),r['id']))
+                self.store.db.execute("UPDATE entries SET author=?,stamp=?,due=?,body=?,tags=?,source='人工核对',display_order=NULL WHERE id=?",(*vals,tag.currentText(),r['id']))
             self.generation+=1
             self.store.set('summary'+str(r['chat']),'')
             self.store.report(r['chat'])
             self.details()
-            w.destroy()
-        button(w,'保存修正',save,True)
-        button(w,'关闭',w.destroy)
-        w.grab_set()
+            w.accept()
+        actions=panel(layout,True)
+        button(actions,'保存修正',save,True)
+        button(actions,'关闭',w.reject)
+        w.open()
 
     def done(self):
         r=self.selected()
@@ -476,7 +285,7 @@ class Desk:
 
     def remove(self):
         r=self.selected()
-        if mb.askyesno('确认删除','从本地记录和自动整理文档中删除所选内容？'):
+        if confirm('确认删除','从本地记录和自动整理文档中删除所选内容？'):
             with self.store.db: self.store.db.execute('DELETE FROM entries WHERE id=?',(r['id'],))
             self.store.set('summary'+str(r['chat']),'')
             self.generation+=1
@@ -484,12 +293,12 @@ class Desk:
             self.details()
 
     def export(self):
-        dest=fd.asksaveasfilename(initialfile='待办汇总.txt',defaultextension='.txt')
+        dest=save_file(initialfile='待办汇总.txt',defaultextension='.txt')
         if dest:
             lines=[]
-            for k in self.tasks.get_children():
+            for k,item in self.tasks.rows.items():
                 r=self.store.db.execute('SELECT * FROM entries WHERE id=?',(k,)).fetchone()
-                lines.append(' · '.join([r['stamp'],r['source']]+list(map(str,self.tasks.item(k,'values')))))
+                lines.append(' · '.join([r['stamp'],r['source']]+[item.text(j) for j in range(item.columnCount())]))
             Path(dest).write_text('\n'.join(lines),encoding='utf-8-sig')
             self.status('已导出待办汇总')
 
@@ -507,43 +316,36 @@ class Desk:
         i=self.need()
         types=[('图片与表情','*.gif *.png *.jpg *.jpeg *.webp *.bmp')]
         if self.store.chat(i)['cat']==CATS[0]: types.insert(0,('全部文件','*.*'))
-        paths=fd.askopenfilenames(filetypes=types)
+        paths=QFileDialog.getOpenFileNames(self.root,'归档','',';;'.join(f'{k} ({v})' for k,v in types))[0]
         if paths: self.copy_files(i,paths,'手动原件')
 
     def view_asset(self,_=None):
         i=self.need()
-        selection=self.assets.selection()
+        selection=self.assets.selected_id()
         if not selection: raise ValueError('请先选择一张图片或表情')
-        item=self.store.db.execute('SELECT * FROM assets WHERE chat=? AND id=?',(i,selection[0])).fetchone()
+        item=self.store.db.execute('SELECT * FROM assets WHERE chat=? AND id=?',(i,selection)).fetchone()
         if item: self.preview_image(item)
 
     def preview_image(self,item):
-        from PIL import Image,ImageTk
         import shutil
         folder=self.store.directory(item['chat']).resolve()
         path=(folder/item['path']).resolve()
         if not path.is_relative_to(folder) or path.suffix.lower() not in IMAGE_TYPES:
             raise ValueError('仅支持图片预览，其他文件请在归档目录中查看')
-        with Image.open(path) as image:
-            size=image.size
-            image.thumbnail((int(self.root.winfo_screenwidth()*.75),int(self.root.winfo_screenheight()*.68)))
-            photo=ImageTk.PhotoImage(image.convert('RGBA'))
-        w=tk.Toplevel(self.root)
-        w.title(item['source']+' · '+item['stamp'])
-        w.config(bg=WHITE,padx=18,pady=16)
-        label(w,f'{item["source"]}    {size[0]} × {size[1]}    {item["stamp"]}',10,MUTED).pack(pady=(0,12))
-        viewer=tk.Label(w,image=photo,bg=BG)
-        viewer.photo=photo
-        viewer.pack()
+        photo=QPixmap(str(path))
+        if photo.isNull(): raise ValueError('无法读取图片')
+        w,layout=dialog(self.root,item['source']+' · '+item['stamp'])
+        label(layout,f'{item["source"]}    {photo.width()} × {photo.height()}    {item["stamp"]}')
+        viewer=label(layout,'')
+        viewer.setPixmap(photo.scaled(photo.size().boundedTo(self.root.screen().availableSize()*.68),Qt.KeepAspectRatio,Qt.SmoothTransformation))
         def save():
-            dest=fd.asksaveasfilename(parent=w,initialfile=path.name[13:],defaultextension=path.suffix,
-                                      filetypes=[('图片','*'+path.suffix)])
+            dest=save_file(parent=w,initialfile=path.name[13:],defaultextension=path.suffix)
             if dest and Path(dest).resolve()!=path: shutil.copyfile(path,dest)
-        a=row(w,pady=(14,0))
+        a=panel(layout,True)
         button(a,'另存为',save,True)
         button(a,'打开所在目录',lambda:os.startfile(path.parent))
-        button(a,'关闭',w.destroy)
-        w.bind('<Escape>',lambda _:w.destroy())
+        button(a,'关闭',w.reject)
+        w.show()
 
     def copy_files(self,i,paths,src):
         home=self.store.home
@@ -559,12 +361,12 @@ class Desk:
 
     def watch(self):
         self.need(True)
-        p=fd.askdirectory()
+        p=QFileDialog.getExistingDirectory(self.root,'绑定专用目录')
         if not p: return
         path=Path(p).resolve()
         if path.is_relative_to(self.store.home) or str(path).startswith('\\\\'):
             raise ValueError('请选择数据目录以外的本地专用目录')
-        if mb.askyesno('自动归档','开始监控后将复制此目录第一层的所有支持文件，包括已有文件。确认目录只含此项目资料？'):
+        if confirm('自动归档','开始监控后将复制此目录第一层的所有支持文件，包括已有文件。确认目录只含此项目资料？'):
             self.folder(str(path))
 
     def folder(self,path):
@@ -575,16 +377,16 @@ class Desk:
         self.details()
 
     def picture_setting(self):
-        self.store.set('preview',str(int(self.pics.get())))
+        self.store.set('preview',str(int(self.pics.isChecked())))
         self.generation+=1
 
     def discovery_setting(self):
         self.generation+=1
-        self.store.set('auto_list',str(int(self.discover.get())))
+        self.store.set('auto_list',str(int(self.discover.isChecked())))
         self.details()
 
     def scan_list(self, startup=False):
-        if startup and (self.busy or self.running or not self.discover.get()): return
+        if startup and (self.busy or self.running or not self.discover.isChecked()): return
         if self.busy:
             self.status('正在识别，请稍候')
             return
@@ -606,11 +408,11 @@ class Desk:
         self.status('正在识别微信会话名称…')
 
     def save_model(self):
-        model=self.model.get().strip()
-        if self.filter.get() and not model: raise ValueError('请填写已安装的视觉模型名称')
+        model=self.model.text().strip()
+        if self.filter.isChecked() and not model: raise ValueError('请填写已安装的视觉模型名称')
         self.generation+=1
         self.store.set('model',model)
-        self.store.set('filter',str(int(self.filter.get())))
+        self.store.set('filter',str(int(self.filter.isChecked())))
         self.status('本地模型设置已保存')
 
     def summary(self):
@@ -618,7 +420,7 @@ class Desk:
         rows=self.store.rows(i)
         if not rows: raise ValueError('请先录入聊天内容')
         cat=self.store.chat(i)['cat']
-        model=self.model.get()
+        model=self.model.text()
         gen=self.generation
         def finish(text):
             if gen!=self.generation: return
@@ -635,7 +437,7 @@ class Desk:
         self.details()
 
     def calibrate(self):
-        if self.discover.get():
+        if self.discover.isChecked():
             self.status('自动模式无需框选。若要使用手动模式，请先关闭自动识别。')
             return
         i=self.need()
@@ -643,60 +445,29 @@ class Desk:
         self.work(vision.grab,lambda img:self.boxes(i,img) if self.current==i else None)
 
     def boxes(self,i,img):
-        from PIL import Image,ImageTk
         h,w=img.shape[:2]
-        win=tk.Toplevel(self.root)
-        win.title('本机临时预览 · 不保存截图')
-        win.configure(bg=WHITE)
-        win.grab_set()
-        ratio=min(1,(win.winfo_screenwidth()-100)/w,(win.winfo_screenheight()-220)/h)
-        photo=ImageTk.PhotoImage(Image.fromarray(img[:,:,::-1]).resize((int(w*ratio),int(h*ratio))))
-        msg=label(win,'第 1 步   拖框选中完整聊天标题，避开图标。',11,GREEN,True)
-        msg.pack(pady=10)
-        cv=tk.Canvas(win,width=photo.width(),height=photo.height(),highlightthickness=0)
-        cv.pack()
-        cv.photo=photo
-        cv.create_image(0,0,image=photo,anchor='nw')
-        boxes=[]
-        def start(e):
-            if len(boxes)==2: return
-            cv.start=(e.x,e.y)
-            cv.rect=cv.create_rectangle(e.x,e.y,e.x,e.y,outline='#0ABC91' if not boxes else '#FB6336',width=3,tags='rect')
-        def drag(e):
-            if getattr(cv,'start',None): cv.coords(cv.rect,*cv.start,e.x,e.y)
-        def end(e):
-            if not getattr(cv,'start',None): return
-            x,y=cv.start
-            cv.start=None
-            l,r=sorted([x,e.x]); t,b=sorted([y,e.y])
-            box=[max(0,int(l/ratio)),max(0,int(t/ratio)),min(w,int(r/ratio)),min(h,int(b/ratio))]
-            if box[2]-box[0]<25 or box[3]-box[1]<14: cv.delete(cv.rect);return
-            boxes.append(box)
-            msg.config(text='第 2 步   拖框选中消息区，避开输入框。' if len(boxes)==1 else '请检查两个区域并确认绑定。')
-        cv.bind('<Button-1>',start)
-        cv.bind('<B1-Motion>',drag)
-        cv.bind('<ButtonRelease-1>',end)
-        def reset():
-            boxes.clear()
-            cv.delete('rect')
-            msg.config(text='第 1 步   拖框选中完整聊天标题')
+        win,layout=dialog(self.root,'本机临时预览 · 不保存截图')
+        cv=Regions(img,label(layout,''))
+        layout.addWidget(cv)
         def save():
+            boxes=cv.boxes
             if len(boxes)!=2: return
             head,body=boxes
-            win.destroy()
+            win.accept()
             def finish(token):
                 if self.current!=i or self.need()!=i: return
                 if not token: raise ValueError('标题识别不清，请重新框选')
                 for c in self.store.db.execute("SELECT * FROM chats WHERE config!=''"):
                     if c['id']!=i and json.loads(c['config'])['token']==token: raise ValueError('该标题已绑定其他会话')
-                if mb.askyesno('核对标题',f"识别标题为「{token}」\n绑定到「{self.store.chat(i)['name']}」？请确认完整且唯一。"):
+                if confirm('核对标题',f"识别标题为「{token}」\n绑定到「{self.store.chat(i)['name']}」？请确认完整且唯一。"):
                     self.bind_conf(json.dumps(dict(head=head,body=body,size=[w,h],token=token)))
                     self.status('已绑定窗口区域，可以开始监控')
             self.work(lambda:vision.title(img,head),finish)
-        a=row(win,pady=10)
+        a=panel(layout,True)
         button(a,'识别并确认',save,True)
-        button(a,'重选',reset)
-        button(a,'取消',win.destroy)
+        button(a,'重选',cv.reset)
+        button(a,'取消',win.reject)
+        win.open()
 
     def work(self,fn,callback):
         if self.busy: raise ValueError('后台正在处理，请稍后重试')
@@ -708,10 +479,10 @@ class Desk:
         threading.Thread(target=run,daemon=True).start()
 
     def pump(self):
-        self.root.after(120,self.pump)
+        QTimer.singleShot(120,self.root,self.pump)
         while not self.history_progress.empty():
             gen,text=self.history_progress.get_nowait()
-            if gen==self.generation: self.note.config(text=text)
+            if gen==self.generation: self.note.setText(text)
         try: callback,result,err=self.events.get_nowait()
         except queue.Empty: return
         self.busy=False
@@ -721,8 +492,8 @@ class Desk:
         else: callback(result)
 
     def switch(self):
-        if not self.running and not self.discover.get() and not self.store.db.execute("SELECT 1 FROM chats WHERE cat!='不监控' AND (config!='' OR folder!='')").fetchone():
-            self.tabs.select(3)
+        if not self.running and not self.discover.isChecked() and not self.store.db.execute("SELECT 1 FROM chats WHERE cat!='不监控' AND (config!='' OR folder!='')").fetchone():
+            self.tabs.setCurrentIndex(3)
             raise ValueError('请先绑定窗口区域或项目专用目录')
         self.generation+=1
         if not self.running:
@@ -742,20 +513,20 @@ class Desk:
             self.requested=None
             self.unread.clear()
             self.refresh()
-        self.view_wx.config(state='normal' if self.lease else 'disabled')
-        self.toggle.config(text='暂停监控' if self.running else '开始监控')
-        self.state.config(text='●  微信只读 · 监控中' if self.running else '●  已暂停')
+        self.view_wx.setEnabled(bool(self.lease))
+        self.toggle.setText('暂停监控' if self.running else '开始监控')
+        self.state.setText('●  微信只读 · 监控中' if self.running else '●  已暂停')
         self.next=0
         self.status('监控已启动' if self.running else '监控已暂停，已启动的文件复制可能继续完成')
 
     def patrol_changed(self):
         self.generation+=1
         self.visited.clear()
-        self.status('已开启额外历史补采' if self.patrol.get() else '仅自动处理新消息')
+        self.status('已开启额外历史补采' if self.patrol.isChecked() else '仅自动处理新消息')
 
     def request_history(self):
         i=self.need()
-        if not mb.askokcancel('补采所选聊天','可能将微信带到前台。将在微信中打开所选会话并向上翻页，可能改变已读状态。请暂时不要操作键鼠。继续？'):
+        if not confirm('补采所选聊天','可能将微信带到前台。将在微信中打开所选会话并向上翻页，可能改变已读状态。请暂时不要操作键鼠。继续？'):
             return
         self.requested=i
         self.status('已排队，当前任务结束后自动补采')
@@ -788,10 +559,10 @@ class Desk:
         if not chat or chat['cat']==CATS[-1]: return
         name=chat['name']
         gen=self.generation
-        steps=max(0,min(24,int(self.depth.get())))
+        steps=max(0,min(24,int(self.depth.currentText())))
         session=self.capture
         lease=self.lease
-        media={} if self.pics.get() else None
+        media={} if self.pics.isChecked() else None
         model=self.store.pref('model') if chat['cat']==CATS[0] and self.store.pref('filter')=='1' else ''
         self.visited.add(i)
         def update(text):
@@ -822,7 +593,7 @@ class Desk:
         self.status('正在切换并读取新消息' if newest else '正在补采微信历史消息')
 
     def tick(self):
-        self.root.after(600,self.tick)
+        QTimer.singleShot(600,self.root,self.tick)
         if self.running and self.lease and not self.lease.pulse():
             self.switch()
             self.status('微信窗口已变化或接管失效，监控已暂停')
@@ -833,16 +604,16 @@ class Desk:
             self.backfill(target,False)
             return
         if not self.running or self.busy or time.monotonic()<self.next: return
-        self.next=time.monotonic()+int(self.delay.get())
+        self.next=time.monotonic()+int(self.delay.currentText())
         gen=self.generation
         configs=[]
         folders=[]
-        discover=self.discover.get()
+        discover=self.discover.isChecked()
         session=self.capture
-        default=self.default.get()
+        default=self.default.currentText()
         notices=[]
         chats=[tuple(r) for r in self.store.db.execute('SELECT id,name,cat FROM chats')]
-        allow_pics=self.pics.get()
+        allow_pics=self.pics.isChecked()
         model=self.store.pref('model') if self.store.pref('filter')=='1' else ''
         for c in self.store.db.execute("SELECT * FROM chats WHERE cat!='不监控'"):
             if c['config']: configs.append((c['id'],json.loads(c['config']),allow_pics))
@@ -933,7 +704,7 @@ class Desk:
                 elif notice and notice!=self.latest_notice:
                     self.latest_notice=notice
                     self.backfill(notice[0],True,newest=True)
-                elif self.patrol.get():
+                elif self.patrol.isChecked():
                     target=history.choose(names,title,known,self.visited)
                     if target: self.backfill(target[0],True)
                 if not notice: self.latest_notice=None
@@ -944,10 +715,10 @@ class Desk:
             i=self.store.add(name,cat)
             self.store.ingest(i,text,'模拟数据')
             self.store.report(i)
-        self.search.set('')
+        self.search.setText('')
         self.current=self.store.add(DEMO[0][0])
         self.refresh()
-        self.tabs.select(0)
+        self.tabs.setCurrentIndex(0)
         self.status('已加入标有「示例」的模拟会话')
 
 DEMO=[
@@ -1002,20 +773,19 @@ def selftest():
     return '自检通过 · 自动识别会话 / 中文 OCR / 标题校验 / 分类 / 去重 / 忽略 / 图片与表情 / 归档 / 文档'
 
 def main():
-    ctypes.windll.user32.SetProcessDPIAware()
+    qt=application()
     if '--test' in sys.argv:
         dest=Path(sys.argv[-1])
         try:
             result=selftest()
             with tempfile.TemporaryDirectory() as tmp:
-                root=tk.Tk()
-                root.withdraw()
+                root=QWidget()
                 app=Desk(root,tmp)
                 app.demo()
-                root.update()
-                assert len(app.tasks.get_children())>=3
+                qt.processEvents()
+                assert app.tasks.topLevelItemCount()>=3
                 app.store.db.close()
-                root.destroy()
+                root.close()
             if '--frame' in sys.argv:
                 stream=vision.PersistentCapture()
                 try:
@@ -1030,15 +800,17 @@ def main():
             dest.write_text(result+' / GUI OK',encoding='utf8')
         except Exception: dest.write_text(traceback.format_exc(),encoding='utf8')
         return
-    root=tk.Tk()
+    root=QWidget()
     base=Path(os.environ['LOCALAPPDATA'])
     home=base/'DistillWechat'
     legacy=base/'WeixinDesk'
     if not (home/'local.db').exists() and (legacy/'local.db').is_file():
         home=legacy
     desk=Desk(root,home)
-    root.after(600,lambda:desk.scan_list(startup=True))
-    try: root.mainloop()
+    QTimer.singleShot(600,root,lambda:desk.scan_list(startup=True))
+    sys.excepthook=lambda t,e,b:desk.error(e)
+    root.show()
+    try: qt.exec()
     finally:
         desk.generation+=1
         if desk.lease: desk.lease.close()

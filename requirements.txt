@@ -5,3 +5,5 @@ opencv-python==5.1.0.95
 pyinstaller
 Pillow
 rapidocr_onnxruntime
+PySide6-Essentials==6.12.1
+qt-material==2.17
