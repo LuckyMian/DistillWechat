@@ -447,7 +447,7 @@ class TestStore(unittest.TestCase):
             for s in (1,1.5):
                 img=cv2.resize(media_sample(dark),None,fx=s,fy=s)
                 clips=extract(img,s)
-                self.assertEqual([x.kind for x in clips],['图片','表情','表情'])
+                self.assertEqual([x.kind for x in clips],['图片'])
                 self.assertTrue(all(x.box[0]>50*s for x in clips))
                 self.assertTrue(all(x.data.startswith(b'\x89PNG') for x in clips))
 
@@ -457,18 +457,22 @@ class TestStore(unittest.TestCase):
         i=self.s.add('普通朋友',CATS[1])
         with patch('vision.recognize',return_value=[]):
             _,rows,pics=vision.messages(img,i,(0,0,560,520),True,scale=1)
-            self.assertEqual(self.s.store_capture(i,rows,pics),(3,3))
+            self.assertEqual(self.s.store_capture(i,rows,pics),(1,1))
             self.assertEqual(self.s.store_capture(i,rows,pics),(0,0))
             self.assertFalse(vision.messages(img,i,(0,0,560,520),False,scale=1)[2])
         for r in self.s.rows(i):
             item=self.s.linked_media(i,r['body'])
             self.assertTrue((self.s.directory(i)/item['path']).is_file())
-        self.assertEqual(self.s.printable(i).read_text(encoding='utf8').count('<img '),3)
+        self.assertEqual(self.s.printable(i).read_text(encoding='utf8').count('<img '),1)
         ignore=self.s.add('忽略',CATS[-1])
         self.assertEqual(self.s.store_capture(ignore,rows,pics),(0,0))
         self.assertFalse(self.s.directory(ignore).exists())
         project=self.s.add('项目',CATS[0])
-        self.assertEqual(self.s.store_capture(project,rows,pics[1:]),(2,2))
+        from chat_media import Clip
+        sticker=Clip('表情',pics[0].box,b'sticker')
+        self.assertEqual(self.s.store_capture(project,[('',sticker.marker)],[sticker]),(0,0))
+        self.assertFalse(self.s.rows(project))
+        self.assertEqual(self.s.store_capture(project,rows,pics),(1,1))
 
     def test_media_history(self):
         import history_capture as hc
@@ -480,8 +484,8 @@ class TestStore(unittest.TestCase):
         clips={}
         with patch('history_capture.visible',return_value=([('聊天',45)],'聊天',(0,0,560,520),61,1)),patch('vision.recognize',return_value=[]):
             rows,count,_=hc.collect('聊天',d,steps=1,media=clips)
-        self.assertEqual(len(clips),3)
-        self.assertEqual(len(rows),3)
+        self.assertEqual(len(clips),1)
+        self.assertEqual(len(rows),1)
         self.assertEqual(count,1)
 
     def test_media_ui(self):
@@ -496,8 +500,8 @@ class TestStore(unittest.TestCase):
             clips=extract(media_sample())
             desk.store.store_capture(i,[('',p.marker) for p in clips],clips)
             desk.refresh()
-            self.assertEqual(len(desk.thumbnails),3)
-            self.assertEqual(len(desk.assets.rows),3)
+            self.assertEqual(len(desk.thumbnails),1)
+            self.assertEqual(len(desk.assets.rows),1)
             desk.entries.reveal(next(iter(desk.entries.rows)))
             with patch.object(desk,'preview_image') as view:
                 desk.view(None)

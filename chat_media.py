@@ -21,7 +21,7 @@ def marker_key(body):
 
 
 def extract(area,scale=1):
-    """Identify large visual components and small colourful inline emoji separately."""
+    """Extract picture snapshots, skipping stickers and inline emoji."""
     import numpy as np
     import cv2
     height,width=area.shape[:2]
@@ -66,21 +66,7 @@ def extract(area,scale=1):
         if dominant>.42 and coverage>.91 and colour>.80: continue
         if dominant>.82 or (w/h>2.8 and h<px(85)): continue
         if coverage<.65 and colour<.02 and edge_ratio>.20: continue
-        kind='表情' if (max(w,h)<=px(95) or
-                        (max(w,h)<=px(195) and .58<w/h<1.65 and coverage<.9)) else '图片'
-        add(kind,x,y,w,h)
-
-    # Inside a text bubble, isolate vivid icons without cropping the surrounding text.
-    icons=colorful & ~((hsv[:,:,0]>=40)&(hsv[:,:,0]<=66)&(hsv[:,:,2]>190)&(hsv[:,:,1]<170))
-    for x,y,w,h in components(icons,3):
-        if not (px(11)<=min(w,h) and max(w,h)<=px(44) and .58<w/h<1.65): continue
-        if any(l<=x+w/2<=r and t<=y+h/2<=b for l,t,r,b in (c.box for c in clips)): continue
-        if colorful[y:y+h,x:x+w].mean()<.32: continue
-        roi=gray[y:y+h,x:x+w]
-        if roi.std()<19 or (edge[y:y+h,x:x+w]>0).mean()<.06: continue
-        if y<px(3) or y+h>height-px(3): continue
-        # Skip emoji used as part of a sender's display name beside their avatar.
-        if x<width*.65 and (delta[y:y+h,px(16):px(47)]>12).mean()>.40 and delta[y+h//2,px(68)]<9:
-            continue
-        add('表情',x,y,w,h)
+        if max(w,h)<=px(95): continue
+        if max(w,h)<=px(195) and .58<w/h<1.65 and coverage<.9: continue
+        add('图片',x,y,w,h)
     return sorted(clips,key=lambda c:(c.box[1],c.box[0]))

@@ -58,7 +58,7 @@ class Desk:
             '① 启动时自动识别微信可见会话。点击左侧分类即可修改。不监控会话不会整理正文。\n\n'
             '② 粘贴文字或导入 TXT。支持“2026-12-20 15:20 小林：明天开会”。双击记录可修正。\n\n'
             '③ 开始监控后自动匹配当前标题和消息区，微信主窗口会被锁定并调整尺寸，自动切换可能标为已读。「查看微信」只读查看，暂停即可恢复操作。\n\n'
-            '④ 图片、表情快照可在「图片与附件」中双击查看并另存。动图仅捕获静帧，已下载原件可单独导入。\n\n'
+            '④ 图片快照可在「图片与附件」中双击查看并另存。动图仅捕获静帧，已下载原件可单独导入。\n\n'
             '⑤ 整理文档为自动生成的 Markdown，手工编辑前请另存。打印预览在浏览器打开，可打印成 PDF。\n\n'
             '⑥ 本地 AI 需另配 Ollama 模型。离线要点和 OCR 无需该服务。退出软件会停止监控。')
 
@@ -542,9 +542,6 @@ class Desk:
         requests=0
         for clip in clips:
             if self.generation!=gen: break
-            if clip.kind=='表情':
-                kept.append(clip)
-                continue
             key=(model,clip.marker)
             if key not in self.reviewed:
                 if failed or requests>=5:
@@ -591,7 +588,7 @@ class Desk:
                 self.store.report(i)
                 self.details()
             if failed: state+=' · 视觉筛选失败，已跳过未审核图片'
-            self.status(f'历史补采 · {pages} 帧 · 新增或更新 {count} 条 · 图片表情 {saved} 个 · {state}')
+            self.status(f'历史补采 · {pages} 帧 · 新增或更新 {count} 条 · 图片 {saved} 个 · {state}')
             self.next=time.monotonic()+2
         self.work(run,finish)
         self.status('正在切换并读取新消息' if newest else '正在补采微信历史消息')
@@ -696,7 +693,7 @@ class Desk:
                 if n or count: copied.add(i)
                 total=len(text) if isinstance(text,list) else len(text.splitlines())
                 where='已选会话' if i==self.current else '其他会话'
-                msg=f'{where} · 识别 {total} 条 · 新增或更新 {count} 条 · 图片表情 {n} 个'
+                msg=f'{where} · 识别 {total} 条 · 新增或更新 {count} 条 · 图片 {n} 个'
             for i in copied: self.store.report(i)
             if copied: self.details()
             if ai_failed: msg+=' · 视觉模型失败，已跳过未审核图片'
@@ -771,11 +768,11 @@ def selftest():
             assert names==['模拟项目','模拟忽略','其他会话'] and active=='模拟项目'
             assert area and area[3]<496
             clips=extract(media_sample(True))
-            assert [p.kind for p in clips]==['图片','表情','表情']
-            chat=db.add('图片与表情测试',CATS[1])
-            assert db.store_capture(chat,[('',p.marker) for p in clips],clips)==(3,3)
+            assert [p.kind for p in clips]==['图片']
+            chat=db.add('图片测试',CATS[1])
+            assert db.store_capture(chat,[('',p.marker) for p in clips],clips)==(1,1)
         finally: db.db.close()
-    return '自检通过 · 自动识别会话 / 中文 OCR / 标题校验 / 分类 / 去重 / 忽略 / 图片与表情 / 归档 / 文档'
+    return '自检通过 · 自动识别会话 / 中文 OCR / 标题校验 / 分类 / 去重 / 忽略 / 图片 / 归档 / 文档'
 
 def main():
     qt=application()

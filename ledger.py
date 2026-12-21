@@ -228,7 +228,8 @@ class Store:
         saved=0
         accepted=set()
         for clip in clips:
-            source=('AI 筛选' if screened and clip.kind=='图片' else '窗口')+clip.kind+'快照'
+            if clip.kind!='图片': continue
+            source=('AI 筛选' if screened else '窗口')+'图片快照'
             saved+=self.archive(i,clip.kind+'.png',source,clip.data)
             accepted.add(clip.marker)
         if isinstance(text,list):
