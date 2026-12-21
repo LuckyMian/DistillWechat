@@ -394,6 +394,8 @@ def build_ui(d):
     a.addWidget(d.model,1)
     button(a,'保存设置',d.save_model)
     button(a,'生成当前摘要',d.summary,True)
+    import project_ui
+    button(ai,'项目分析与历史问答',lambda:project_ui.choose(d))
     d.filter = check(ai,'自动用视觉模型筛选项目预览图（需保存设置，模型失败时不保存该图）',
                      d.store.pref('filter')=='1')
     d.ai_text = QPlainTextEdit()
@@ -408,6 +410,7 @@ def build_ui(d):
     button(a,'载入示例',d.demo)
     a = panel(debug,True)
     button(a,'使用说明',d.guide)
+    button(a,'气泡与 OCR 预览',lambda:project_ui.preview(d))
     button(a,'备份到 ZIP',d.backup)
     button(a,'移除所选会话',d.forget)
     a.addStretch()

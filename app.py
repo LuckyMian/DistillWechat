@@ -178,9 +178,8 @@ class Desk:
     def refresh_tasks(self):
         self.tasks.clear()
         self.task_review.pending.clear()
-        for r in self.store.db.execute("""SELECT e.*,c.name FROM entries e JOIN chats c ON e.chat=c.id
-            WHERE c.cat!='不监控' AND done=0 AND (tags LIKE '%催办%' OR tags LIKE '%约定%' OR tags LIKE '%待办%' OR tags LIKE '%修改%' OR tags LIKE '%风险%')
-            ORDER BY c.cat='重要私聊' DESC,stamp DESC"""):
+        from task_filter import candidates
+        for r in candidates(self.store.db):
             if self.task_review.visible(r):
                 self.tasks.append((r['name'],r['author'],r['tags'],r['due'],r['body']),str(r['id']))
 

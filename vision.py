@@ -193,10 +193,57 @@ def is_counter(text):
     return bool(re.fullmatch(r'[›»↓>﹀]*\d+\+?条(?:新|未读)消息[›»↓>﹀]*',re.sub(r'\s','',text)))
 
 
+def bubble_boxes(area,scale):
+    """Find flat chat bubbles against the local gutter, in physical pixels."""
+    import cv2, numpy as np
+    height,width=area.shape[:2]
+    if width<160*scale or height<15*scale: return []
+    pixels=np.ascontiguousarray(area[:,:,:3],dtype=np.uint8)
+    bg=int(np.median(pixels[:,round(50*scale):round(54*scale)]))
+    hsv=cv2.cvtColor(pixels,cv2.COLOR_BGR2HSV)
+    own=cv2.inRange(hsv,(35,60,80),(85,255,255))
+    neutral=cv2.inRange(hsv,(0,0,0),(180,32,255))
+    neutral[cv2.absdiff(hsv[:,:,2],bg)<9]=0
+    boxes=[]
+    for mask,mine in ((own,True),(neutral,False)):
+        contours,_=cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            x,y,w,h=cv2.boundingRect(contour)
+            gap=width-x-w if mine else x
+            if not 45*scale<=gap<=85*scale or min(w,h)<18*scale: continue
+            if w>width*.85 or cv2.contourArea(contour)<.72*w*h: continue
+            if cv2.countNonZero(mask[y:y+h,x:x+w])<.52*w*h: continue
+            boxes.append((x,y,x+w,y+h,mine))
+    return boxes
+
+
+def debug_frame(frame):
+    """Return an annotated BGR copy of the conversation region, never saved."""
+    import autochat, cv2
+    layout=autochat.layout(frame)
+    if not layout: raise RuntimeError('未识别到微信会话列表')
+    gray,_,right,scale,_=layout
+    _,box=autochat.active(frame,gray,right,scale)
+    if not box: raise RuntimeError('未识别到聊天区域')
+    x,y,r,b=box
+    area=frame[y:b,x:r,:3]
+    output=area.copy()
+    for l,t,r,b,mine in bubble_boxes(area,scale):
+        cv2.rectangle(output,(l,t),(r,b),(65,220,65) if mine else (255,145,10),2)
+    for text,score,points in recognize(area):
+        color=(0,220,255) if score>=.70 else (0,0,255)
+        l,t=map(int,map(min,zip(*points)))
+        r,b=map(int,map(max,zip(*points)))
+        cv2.rectangle(output,(l,t),(r,b),color,1)
+        cv2.putText(output,f'{score:.2f}',(l,max(10,t-1)),cv2.FONT_HERSHEY_SIMPLEX,.36,color,1)
+    return output
+
+
 def bubble_rows(area,scale,reference=None,notices=None,media=()):
     """Combine adjacent OCR lines only when aligned within one message bubble."""
     import numpy as np
     from chat_time import separator, LABEL
+    boxes=bubble_boxes(area,scale)
     rows=[]
     for text,score,points in recognize(area):
         if not text or score<.70: continue
@@ -208,33 +255,50 @@ def bubble_rows(area,scale,reference=None,notices=None,media=()):
             if notices is not None: notices.append(text)
             continue
         if r<52*scale or x>area.shape[1]-48*scale: continue
-        rows.append((y/scale,x/scale,r/scale,b/scale,text))
+        bubble=next((box for box in boxes if box[0]<=(x+r)/2<=box[2]
+                     and box[1]<=(y+b)/2<=box[3]),None)
+        rows.append((y/scale,x/scale,r/scale,b/scale,text,bubble))
     lines=[]
-    for y,x,r,b,text in sorted(rows):
-        if lines and abs(y-lines[-1][0])<5:
+    for y,x,r,b,text,bubble in sorted(rows):
+        if lines and abs(y-lines[-1][0])<5 and bubble==lines[-1][5]:
             lines[-1][4].append((x,text))
             lines[-1][1]=min(x,lines[-1][1])
             lines[-1][2]=max(r,lines[-1][2])
             lines[-1][3]=max(b,lines[-1][3])
         else:
-            lines.append([y,x,r,b,[(x,text)]])
+            lines.append([y,x,r,b,[(x,text)],bubble])
     for clip in media:
         x,y,r,b=clip.box
-        lines.append([y/scale,x/scale,r/scale,b/scale,clip.marker])
+        lines.append([y/scale,x/scale,r/scale,b/scale,clip.marker,None])
     lines.sort(key=lambda row:row[0])
     result=[]
     stamped=[]
     stamp=None
     speaker=''
     last_bottom=last_left=-100
-    for y,x,r,b,parts in lines:
+    last_box=None
+    for y,x,r,b,parts,box in lines:
         if isinstance(parts,str):
             result.append((speaker if x<area.shape[1]/(2*scale) and 0<=y-last_bottom<=30 else '',parts))
             stamped.append(stamp)
             speaker=''
             last_bottom=-100
+            last_box=None
             continue
         text=''.join(t for _,t in sorted(parts))
+        if box:
+            if last_box==box:
+                who,previous=result[-1]
+                result[-1]=(who,previous+text)
+            else:
+                who='我' if box[4] else (speaker if 0<=y-last_bottom<=30 else '')
+                result.append((who,text))
+                stamped.append(stamp)
+            speaker=''
+            last_box=box
+            last_bottom=last_left=-100
+            continue
+        last_box=None
         center=abs((x+r)/2-area.shape[1]/(2*scale))<30
         compact=re.sub(r'\s','',text).replace('：',':')
         if center and (LABEL.fullmatch(compact) or compact in ('昨天','今天','以下为新消息','前天')):

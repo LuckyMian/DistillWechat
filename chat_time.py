@@ -37,11 +37,27 @@ def separator(text,reference=None):
         return None
 
 
+def _same_boundary(a,b,anchored):
+    if a[0]!=b[0] or (len(a)==len(b)==3 and a[2]!=b[2]):
+        return False
+    if a[1]==b[1]:
+        return True
+    # Tolerate typography only next to an exact match. Never discard
+    # digits, units, colour names or signs through substring matching.
+    if not anchored:
+        return False
+    def normalize(text):
+        return re.sub(r'(?<=[一-鿿])\s+(?=[一-鿿])','',text).translate(
+            str.maketrans('，：！？（）',',:!?()'))
+    return normalize(a[1])==normalize(b[1])
+
+
 def merge_page(history,page):
     """Join overlapping pages in reading order, preferring the visible time marker."""
     for size in range(min(len(history),len(page)),0,-1):
         pairs=list(zip(history[-size:],page[:size]))
-        if all(a[:2]==b[:2] and (len(a)==2 or len(b)==2 or a[2]==b[2]) for a,b in pairs):
+        anchored=any(a[:2]==b[:2] for a,b in pairs)
+        if all(_same_boundary(a,b,anchored) for a,b in pairs):
             history[-size:]=[a if len(a)==3 else b for a,b in pairs]
             page=page[size:]
             if len(history[-1])==3:

@@ -102,6 +102,33 @@ class Driver:
             raise RuntimeError('微信成为前台，停止切换')
 
 
+def vertical_overlap(before, after):
+    """After scrolling up, the top of the old viewport moves down. None = ambiguous."""
+    import cv2
+    import numpy as np
+    h,w=before.shape[:2]
+    if before.shape!=after.shape or min(h,w)<64: return None
+    def edges(img):
+        # Ignore the scrollbar, reduce horizontal cost but retain pixel-precise y.
+        gray=cv2.cvtColor(img[:,4:-12,:3],cv2.COLOR_BGR2GRAY)
+        gray=cv2.resize(gray,(min(256,w-16),h),interpolation=cv2.INTER_AREA)
+        return cv2.convertScaleAbs(cv2.Sobel(gray,cv2.CV_16S,1,0))
+    old,new=edges(before),edges(after)
+    # Choose the first textured band. Never treat empty wallpaper as an anchor.
+    band=max(12,h//10)
+    for y in range(0,h//2,band):
+        template=old[y:y+band]
+        if np.count_nonzero(template>32)<template.size*.01: continue
+        scores=cv2.matchTemplate(new[y:],template,cv2.TM_CCORR_NORMED).ravel()
+        shift=int(scores.argmax())
+        if shift<2 or scores[shift]<.84: return None
+        scores[max(0,shift-3):shift+4]=0
+        if scores.max()>.80: return None
+        agreement=cv2.matchTemplate(new[shift:],old[:-shift],cv2.TM_CCORR_NORMED)
+        return (h-shift)/h if agreement.item()>=.78 else None
+    return None
+
+
 def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
     """Check the full title on every page before reading any message text."""
     import numpy as np
@@ -132,35 +159,71 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
     steps=min(max(int(steps),0),24)
     scale=layout[4]
     offset=0
+    ticks=1
+    corrections=0
+    uncertain=0
     status='已完成'
     try:
         for step in range(steps+1):
             box=layout[2]
             x,y,r,b=box
             area=frame[y:b,x:r]
-            if pages and area.shape==pages[-1].shape:
-                diff=np.abs(area[::3,::3].astype('int16')-pages[-1][::3,::3])
-                if (diff>24).mean()<.001: break
-            if step: offset+=1
             pages.append(area.copy())
             progress(f'采集正文 · 已核验 {len(pages)} / {steps+1} 帧')
             if step==steps: break
             if (len(pages)+1)*area.nbytes>192*1024**2:
                 status='达到本轮画面缓存上限'
                 break
-            driver.send(frame,((x+r)//2,(y+b)//2),120)
+            center=((x+r)//2,(y+b)//2)
+            driver.send(frame,center,120*ticks)
             frame=driver.grab()
             layout=visible(frame)
             if layout[1]!=key or layout[2]!=box:
                 status='标题或布局改变，已停止'
                 break
+            candidate=frame[y:b,x:r]
+            diff=np.abs(candidate[::3,::3].astype('int16')-area[::3,::3])
+            if (diff>24).mean()<.001: break
+            offset+=ticks
+            ratio=vertical_overlap(area,candidate)
+            if ticks==2 and (ratio is None or ratio<.25):
+                if corrections>=2:
+                    status='无法确认翻页衔接，停止补采'
+                    break
+                corrections+=1
+                progress('重叠不足，回退一格复核…')
+                driver.send(frame,center,-120)
+                offset-=1
+                ticks=1
+                frame=driver.grab()
+                layout=visible(frame)
+                if layout[1]!=key or layout[2]!=box:
+                    status='纠偏时标题或布局改变，已停止'
+                    break
+                candidate=frame[y:b,x:r]
+                ratio=vertical_overlap(area,candidate)
+            if ratio is None:
+                uncertain+=1
+                ticks=1
+                progress('未找到可靠重叠，按单格继续，可能存在缺口')
+            elif ratio<.25:
+                status=f'单格重叠仅 {ratio:.0%}，停止补采'
+                break
+            else:
+                progress(f'相邻画面重叠 {ratio:.0%}')
+                ticks=2 if (1-ratio)/ticks<.27 and corrections<2 else 1
         if layout[1]==key and layout[2]==box:
             progress('正在尝试返回原阅读位置…')
             for _ in range(offset):
                 driver.send(frame,((x+r)//2,(y+b)//2),-120)
-            if not newest and original and original!=key:
                 frame=driver.grab()
                 layout=visible(frame)
+                if layout[1]!=key or layout[2]!=box:
+                    raise RuntimeError('恢复时标题或布局改变')
+            if not newest and original and original!=key:
+                if not offset:
+                    frame=driver.grab()
+                    layout=visible(frame)
                 previous=point(layout,original)
                 if layout[1]==key and previous:
                     driver.send(frame,previous)
@@ -177,4 +240,6 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
             clips=extract(area,scale)
             for clip in clips: media.setdefault(clip.marker,clip)
         merge_page(lines,vision.bubble_rows(area,scale,media=clips))
-    return list(dict.fromkeys(lines)),len(pages),status
+    if uncertain: status+=f' · {uncertain} 处重叠待核对'
+    if corrections: status+=f' · 纠偏 {corrections} 次'
+    return lines,len(pages),status

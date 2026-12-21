@@ -110,14 +110,17 @@ class Store:
         return self.db.execute('''SELECT * FROM entries WHERE chat=?
             ORDER BY COALESCE(display_order,unixepoch(stamp)),stamp,id''',(i,)).fetchall()
 
-    def window_entry(self,i,t,a,line,key,tags,due):
+    def window_entry(self,i,t,a,line,key,tags,due,claimed):
         who=a or '待核对'
         old=self.db.execute('SELECT * FROM entries WHERE chat=? AND key=?',(i,key)).fetchone()
         if not old:
-            old=self.db.execute("""SELECT * FROM entries WHERE chat=? AND
+            matches=self.db.execute("""SELECT * FROM entries WHERE chat=? AND
                 ((source LIKE '窗口 OCR%' AND body=? AND author=? AND (?='' OR source LIKE '%采集时间%'))
                 OR (source LIKE '列表摘要%' AND body IN (?,?,?)))
-                ORDER BY stamp DESC,id DESC LIMIT 1""",(i,line,who,t,line,a+'：'+line,a+':'+line)).fetchone()
+                ORDER BY stamp DESC,CASE WHEN ?='' THEN -id ELSE id END""",
+                (i,line,who,t,line,a+'：'+line,a+':'+line,t))
+            # Only one bubble in a capture may claim a previous observation.
+            old=next((row for row in matches if row['id'] not in claimed),None)
         if old and (not old['source'].startswith(('窗口 OCR','列表摘要')) or
                     (old['source'].startswith('窗口 OCR') and (not t or '采集时间' not in old['source']))):
             return old['id'],False
@@ -165,12 +168,21 @@ class Store:
         if chat['cat']==CATS[-1]: return 0
         n=0
         batch=[]
+        occurrences={}
+        claimed=set()
         with self.db:
             for t,a,line in parse_lines(text,source,author,stamp):
                 key=digest(json.dumps([t,a,line],ensure_ascii=False).encode())
                 tags,due=classify(line,chat['cat'])
                 if source=='窗口 OCR':
-                    rowid,changed=self.window_entry(i,t,a,line,key,tags,due)
+                    # Keep the legacy first key (including manually edited rows).
+                    # A second identical bubble in this capture is independent.
+                    ordinal=occurrences.get(key,0)+1
+                    occurrences[key]=ordinal
+                    if ordinal>1:
+                        key=f'{key}:{ordinal}'
+                    rowid,changed=self.window_entry(i,t,a,line,key,tags,due,claimed)
+                    claimed.add(rowid)
                     batch.append((t,rowid,changed))
                     n+=int(changed)
                     continue
