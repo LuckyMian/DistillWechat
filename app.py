@@ -6,7 +6,8 @@ import sys, os, json, ctypes, time, queue, threading, traceback, tempfile
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog as fd, messagebox as mb, simpledialog
-from ledger import Store, CATS, EXT, now
+from ledger import Store, CATS, EXT, IMAGE_TYPES, now
+from chat_media import marker_key
 import vision
 import autochat
 import history_capture as history
@@ -124,7 +125,7 @@ class Desk:
         self.tabs=ttk.Notebook(main)
         self.tabs.pack(fill='both',expand=True)
         self.pages=[]
-        for title in ['会话记录','全部待办','项目附件','窗口采集','本地 AI','诊断']:
+        for title in ['会话记录','全部待办','图片与附件','窗口采集','本地 AI','诊断']:
             f=tk.Frame(self.tabs,bg=WHITE,padx=16,pady=14)
             self.tabs.add(f,text=title)
             self.pages.append(f)
@@ -153,9 +154,16 @@ class Desk:
         button(actions,'绑定专用目录',self.watch)
         button(actions,'解除绑定',lambda:self.folder(''))
         button(actions,'打开目录',self.open_folder)
+        button(actions,'预览',self.view_asset)
         self.watchnote=label(assets,'',9,MUTED,wraplength=640,justify='left')
         self.watchnote.pack(anchor='w',pady=12)
         self.assets=table(assets,[('归档时间',154),('来源',135),('文件',320)])
+        self.assets.bind('<Double-1>',self.view_asset)
+        for tree in (self.entries,self.assets):
+            tree.configure(show='tree headings')
+            tree.column('#0',width=43,minwidth=40,stretch=False,anchor='center')
+            tree.heading('#0',text='图')
+        self.thumbnails={}
         label(capture,'自动识别微信会话',15,INK,True).pack(anchor='w')
         for line in ['监控中固定微信主窗口大小并禁止手动操作。「查看微信」可调到前面只读查看。',
                      '发现可见会话有新消息时自动切换，可能标为已读。暂停监控可恢复窗口和操作。']:
@@ -169,8 +177,8 @@ class Desk:
         button(a,'清除手动设置',lambda:self.bind_conf(''))
         self.bound=label(capture,'',10,GREEN)
         self.bound.pack(anchor='w')
-        self.pics=tk.BooleanVar(value=self.store.pref('preview')=='1')
-        tk.Checkbutton(capture,text='项目群自动归档疑似图片预览（可能包含文字和头像，非原图）',variable=self.pics,
+        self.pics=tk.BooleanVar(value=self.store.pref('preview','1')=='1')
+        tk.Checkbutton(capture,text='提取图片和表情（所有监控会话，保存可见画面，动图仅截取静帧）',variable=self.pics,
                        command=self.picture_setting,bg=WHITE,fg=INK).pack(anchor='w',pady=12)
         a=row(capture)
         label(a,'采集间隔（秒）  ').pack(side='left')
@@ -226,7 +234,7 @@ class Desk:
             '① 启动时自动识别微信可见会话。点击左侧分类即可修改。不监控会话不会整理正文。\n\n'
             '② 粘贴文字或导入 TXT。支持“2026-12-20 15:20 小林：明天开会”。双击记录可修正。\n\n'
             '③ 开始监控后自动匹配当前标题和消息区，微信主窗口会被锁定并调整尺寸，自动切换可能标为已读。「查看微信」只读查看，暂停即可恢复操作。\n\n'
-            '④ 项目群可选专用目录。请把已下载的原件放到该目录。项目预览图仅为画面裁剪，可能漏识别。\n\n'
+            '④ 图片、表情快照可在「图片与附件」中双击查看并另存。动图仅捕获静帧，已下载原件可单独导入。\n\n'
             '⑤ 整理文档为自动生成的 Markdown，手工编辑前请另存。打印预览在浏览器打开，可打印成 PDF。\n\n'
             '⑥ 本地 AI 需另配 Ollama 模型。离线要点和 OCR 无需该服务。退出软件会停止监控。')
 
@@ -313,11 +321,12 @@ class Desk:
         for t in [self.entries,self.tasks,self.assets]: t.delete(*t.get_children())
         self.bound.config(text='自动识别已启用 · 无需框选' if self.discover.get() else
                           ('已手动绑定' if c and c['config'] else '手动模式 · 未绑定'))
-        self.watchnote.config(text='仅项目群可归档。监控时会复制专用目录内已有及新增的支持文件，请勿选择混合目录。\n'+(c['folder'] if c and c['folder'] else '未绑定目录'))
+        self.watchnote.config(text='双击图片或表情预览并另存。项目群可额外绑定专用目录，自动复制已有及新增文件。\n'+(c['folder'] if c and c['folder'] else '未绑定目录'))
         if c and c['cat']!=CATS[-1]:
             for r in self.store.rows(self.current):
                 if self.query.get().lower() in (r['body']+r['tags']+r['author']).lower():
                     state='摘要' if r['source'].startswith('列表摘要') else '分组' if '微信分组时间' in r['source'] else '·'
+                    if marker_key(r['body']): state=r['body'][1:3]
                     stamp=('采 ' if '采集时间' in r['source'] else '')+r['stamp']
                     self.entries.insert('','end',iid=str(r['id']),values=('完成' if r['done'] else state,stamp,r['author'],r['tags'],r['due'],r['body']))
             if selected and self.entries.exists(selected[0]):
@@ -327,8 +336,24 @@ class Desk:
                 self.entries.yview_moveto(view[0])
             elif self.entries.get_children():
                 self.entries.see(self.entries.get_children()[-1])
-            for f in self.store.files(self.current):
-                self.assets.insert('','end',values=(f['stamp'],f['source'],Path(f['path']).name[13:]))
+            files=self.store.files(self.current)
+            recent={f['key'][:12] for f in files[:150]}
+            self.thumbnails={key:pic for key,pic in self.thumbnails.items() if key in recent}
+            for f in files:
+                key=f['key'][:12]
+                if key in recent and '快照' in f['source'] and key not in self.thumbnails:
+                    from PIL import Image,ImageTk
+                    try:
+                        with Image.open(self.store.directory(self.current)/f['path']) as img:
+                            img.thumbnail((30,30))
+                            self.thumbnails[key]=ImageTk.PhotoImage(img)
+                    except OSError: pass
+                self.assets.insert('','end',iid=str(f['id']),image=self.thumbnails.get(key,''),
+                                   values=(f['stamp'],f['source'],Path(f['path']).name[13:]))
+            for item in self.entries.get_children():
+                key=marker_key(self.entries.set(item,'内容'))
+                if key in self.thumbnails: self.entries.item(item,image=self.thumbnails[key])
+        else: self.thumbnails.clear()
         for r in self.store.db.execute("""SELECT e.*,c.name FROM entries e JOIN chats c ON e.chat=c.id
             WHERE c.cat!='不监控' AND done=0 AND (tags LIKE '%催办%' OR tags LIKE '%约定%' OR tags LIKE '%待办%' OR tags LIKE '%修改%' OR tags LIKE '%风险%')
             ORDER BY c.cat='重要私聊' DESC,stamp DESC"""):
@@ -412,6 +437,8 @@ class Desk:
 
     def view(self,_):
         r=self.selected()
+        media=self.store.linked_media(r['chat'],r['body'])
+        if media: return self.preview_image(media)
         w=tk.Toplevel(self.root)
         w.title('记录 #'+str(r['id'])+' · '+self.store.chat(r['chat'])['name'])
         w.config(bg=WHITE,padx=18,pady=18)
@@ -472,14 +499,51 @@ class Desk:
         subprocess.Popen(['notepad.exe',str(path)])
 
     def open_folder(self):
-        i=self.need(True)
+        i=self.need()
         self.store.report(i)
         os.startfile(self.store.directory(i))
 
     def attach(self):
-        i=self.need(True)
-        paths=fd.askopenfilenames()
+        i=self.need()
+        types=[('图片与表情','*.gif *.png *.jpg *.jpeg *.webp *.bmp')]
+        if self.store.chat(i)['cat']==CATS[0]: types.insert(0,('全部文件','*.*'))
+        paths=fd.askopenfilenames(filetypes=types)
         if paths: self.copy_files(i,paths,'手动原件')
+
+    def view_asset(self,_=None):
+        i=self.need()
+        selection=self.assets.selection()
+        if not selection: raise ValueError('请先选择一张图片或表情')
+        item=self.store.db.execute('SELECT * FROM assets WHERE chat=? AND id=?',(i,selection[0])).fetchone()
+        if item: self.preview_image(item)
+
+    def preview_image(self,item):
+        from PIL import Image,ImageTk
+        import shutil
+        folder=self.store.directory(item['chat']).resolve()
+        path=(folder/item['path']).resolve()
+        if not path.is_relative_to(folder) or path.suffix.lower() not in IMAGE_TYPES:
+            raise ValueError('仅支持图片预览，其他文件请在归档目录中查看')
+        with Image.open(path) as image:
+            size=image.size
+            image.thumbnail((int(self.root.winfo_screenwidth()*.75),int(self.root.winfo_screenheight()*.68)))
+            photo=ImageTk.PhotoImage(image.convert('RGBA'))
+        w=tk.Toplevel(self.root)
+        w.title(item['source']+' · '+item['stamp'])
+        w.config(bg=WHITE,padx=18,pady=16)
+        label(w,f'{item["source"]}    {size[0]} × {size[1]}    {item["stamp"]}',10,MUTED).pack(pady=(0,12))
+        viewer=tk.Label(w,image=photo,bg=BG)
+        viewer.photo=photo
+        viewer.pack()
+        def save():
+            dest=fd.asksaveasfilename(parent=w,initialfile=path.name[13:],defaultextension=path.suffix,
+                                      filetypes=[('图片','*'+path.suffix)])
+            if dest and Path(dest).resolve()!=path: shutil.copyfile(path,dest)
+        a=row(w,pady=(14,0))
+        button(a,'另存为',save,True)
+        button(a,'打开所在目录',lambda:os.startfile(path.parent))
+        button(a,'关闭',w.destroy)
+        w.bind('<Escape>',lambda _:w.destroy())
 
     def copy_files(self,i,paths,src):
         home=self.store.home
@@ -696,6 +760,29 @@ class Desk:
         self.requested=i
         self.status('已排队，当前任务结束后自动补采')
 
+    def review_clips(self,clips,model,gen):
+        if not model: return clips,False
+        kept=[]
+        failed=False
+        requests=0
+        for clip in clips:
+            if self.generation!=gen: break
+            if clip.kind=='表情':
+                kept.append(clip)
+                continue
+            key=(model,clip.marker)
+            if key not in self.reviewed:
+                if failed or requests>=5:
+                    failed=True
+                    continue
+                requests+=1
+                try: self.reviewed[key]=localai.relevant(model,clip.data)
+                except Exception:
+                    failed=True
+                    continue
+            if self.reviewed[key]: kept.append(clip)
+        return kept,failed
+
     def backfill(self,i,automatic,newest=False):
         chat=self.store.chat(i)
         if not chat or chat['cat']==CATS[-1]: return
@@ -704,6 +791,8 @@ class Desk:
         steps=max(0,min(24,int(self.depth.get())))
         session=self.capture
         lease=self.lease
+        media={} if self.pics.get() else None
+        model=self.store.pref('model') if chat['cat']==CATS[0] and self.store.pref('filter')=='1' else ''
         self.visited.add(i)
         def update(text):
             self.history_progress.put((gen,text))
@@ -714,17 +803,20 @@ class Desk:
                 driver=history.Driver(lambda:self.generation==gen,automatic)
                 driver.lease=lease
                 driver.capture=stream
-                return history.collect(name,driver,steps,update,newest)
+                data=history.collect(name,driver,steps,update,newest,media)
+                clips,failed=self.review_clips(list((media or {}).values()),model,gen)
+                return (*data,clips,failed)
             finally:
                 if session is None: stream.close()
         def finish(data):
             if gen!=self.generation: return
-            text,pages,state=data
-            count=self.store.ingest(i,text,'窗口 OCR')
-            if count:
+            text,pages,state,clips,failed=data
+            count,saved=self.store.store_capture(i,text,clips,bool(model))
+            if count or saved:
                 self.store.report(i)
                 self.details()
-            self.status(f'历史补采 · {pages} 帧 · 新增或更新 {count} 条 · {state}')
+            if failed: state+=' · 视觉筛选失败，已跳过未审核图片'
+            self.status(f'历史补采 · {pages} 帧 · 新增或更新 {count} 条 · 图片表情 {saved} 个 · {state}')
             self.next=time.monotonic()+2
         self.work(run,finish)
         self.status('正在切换并读取新消息' if newest else '正在补采微信历史消息')
@@ -753,7 +845,7 @@ class Desk:
         allow_pics=self.pics.get()
         model=self.store.pref('model') if self.store.pref('filter')=='1' else ''
         for c in self.store.db.execute("SELECT * FROM chats WHERE cat!='不监控'"):
-            if c['config']: configs.append((c['id'],json.loads(c['config']),c['cat']==CATS[0] and self.pics.get()))
+            if c['config']: configs.append((c['id'],json.loads(c['config']),allow_pics))
             if c['folder'] and c['cat']==CATS[0]: folders.append((c['id'],c['folder']))
         home=self.store.home
         def run():
@@ -790,24 +882,16 @@ class Desk:
                             msg='当前聊天已设为不监控，跳过正文'
                         else: msg='聊天标题未唯一匹配，请检查名称或重名会话'
                         if target and box and gen==self.generation:
-                            result=vision.messages(frame,target[0],box,allow_pics and target[1]==CATS[0],
+                            result=vision.messages(frame,target[0],box,allow_pics,
                                                    scale=autochat.layout(frame)[3],notices=notices)
                         elif target: msg='已匹配标题，未定位输入区边界，跳过正文'
                     else:
                         result=vision.analyze(frame,configs)
                         msg='尺寸或标题未匹配，已跳过'
-                    if result and model:
+                    if result and model and any(cid==result[0] and cat==CATS[0] for cid,_,cat in chats):
                         i,text,pics=result
-                        result=(i,text,[])
-                        for pic in pics[:5]:
-                            if self.generation!=gen: break
-                            key=(model,hash(pic))
-                            if key not in self.reviewed:
-                                try: self.reviewed[key]=localai.relevant(model,pic)
-                                except Exception:
-                                    ai_failed=True
-                                    break
-                            if self.reviewed[key]: result[2].append(pic)
+                        pics,ai_failed=self.review_clips(pics,model,gen)
+                        result=(i,text,pics)
                 except Exception as e: msg=str(e) if isinstance(e,RuntimeError) else type(e).__name__
             return result,copied,warnings,msg,names,title,ai_failed,previews,unread
         def finish(data):
@@ -832,12 +916,11 @@ class Desk:
                     copied.add(i)
             if self.generation==gen and result:
                 i,text,pics=result
-                count=self.store.ingest(i,text,'窗口 OCR')
-                n=sum(self.store.archive(i,'窗口预览.png','AI 筛选预览' if model else '疑似图片预览',data) for data in pics)
+                count,n=self.store.store_capture(i,text,pics,bool(model and self.store.chat(i)['cat']==CATS[0]))
                 if n or count: copied.add(i)
                 total=len(text) if isinstance(text,list) else len(text.splitlines())
                 where='已选会话' if i==self.current else '其他会话'
-                msg=f'{where} · 识别 {total} 条 · 新增或更新 {count} 条 · 新预览 {n} 张'
+                msg=f'{where} · 识别 {total} 条 · 新增或更新 {count} 条 · 图片表情 {n} 个'
             for i in copied: self.store.report(i)
             if copied: self.details()
             if ai_failed: msg+=' · 视觉模型失败，已跳过未审核图片'
@@ -878,7 +961,8 @@ def frame_stats(session=None):
     return f'有效帧 {w} × {h} · 标准差 {frame.std():.2f}'
 
 def selftest():
-    from sample_ui import synthetic
+    from sample_ui import synthetic,media_sample
+    from chat_media import extract
     import numpy as np
     from PIL import Image, ImageDraw, ImageFont
     from windows_capture import WindowsCapture
@@ -910,8 +994,12 @@ def selftest():
             names,active,area=autochat.scan(synthetic('模拟项目','修改方案',True))
             assert names==['模拟项目','模拟忽略','其他会话'] and active=='模拟项目'
             assert area and area[3]<496
+            clips=extract(media_sample(True))
+            assert [p.kind for p in clips]==['图片','表情','表情']
+            chat=db.add('图片与表情测试',CATS[1])
+            assert db.store_capture(chat,[('',p.marker) for p in clips],clips)==(3,3)
         finally: db.db.close()
-    return '自检通过 · 自动识别会话 / 中文 OCR / 标题校验 / 分类 / 去重 / 忽略 / 归档 / 文档'
+    return '自检通过 · 自动识别会话 / 中文 OCR / 标题校验 / 分类 / 去重 / 忽略 / 图片与表情 / 归档 / 文档'
 
 def main():
     ctypes.windll.user32.SetProcessDPIAware()

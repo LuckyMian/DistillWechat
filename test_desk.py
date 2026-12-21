@@ -435,3 +435,73 @@ class TestStore(unittest.TestCase):
         finally:
             desk.store.db.close()
             root.destroy()
+
+    def test_media_frames(self):
+        from sample_ui import media_sample
+        from chat_media import extract
+        import cv2
+        for dark in (True,False):
+            for s in (1,1.5):
+                img=cv2.resize(media_sample(dark),None,fx=s,fy=s)
+                clips=extract(img,s)
+                self.assertEqual([x.kind for x in clips],['图片','表情','表情'])
+                self.assertTrue(all(x.box[0]>50*s for x in clips))
+                self.assertTrue(all(x.data.startswith(b'\x89PNG') for x in clips))
+
+    def test_media_storage(self):
+        from sample_ui import media_sample
+        img=media_sample()
+        i=self.s.add('普通朋友',CATS[1])
+        with patch('vision.recognize',return_value=[]):
+            _,rows,pics=vision.messages(img,i,(0,0,560,520),True,scale=1)
+            self.assertEqual(self.s.store_capture(i,rows,pics),(3,3))
+            self.assertEqual(self.s.store_capture(i,rows,pics),(0,0))
+            self.assertFalse(vision.messages(img,i,(0,0,560,520),False,scale=1)[2])
+        for r in self.s.rows(i):
+            item=self.s.linked_media(i,r['body'])
+            self.assertTrue((self.s.directory(i)/item['path']).is_file())
+        self.assertEqual(self.s.printable(i).read_text(encoding='utf8').count('<img '),3)
+        ignore=self.s.add('忽略',CATS[-1])
+        self.assertEqual(self.s.store_capture(ignore,rows,pics),(0,0))
+        self.assertFalse(self.s.directory(ignore).exists())
+        project=self.s.add('项目',CATS[0])
+        self.assertEqual(self.s.store_capture(project,rows,pics[1:]),(2,2))
+
+    def test_media_history(self):
+        import history_capture as hc
+        from unittest.mock import Mock
+        from sample_ui import media_sample
+        d=Mock()
+        image=media_sample()
+        d.grab.return_value=image
+        clips={}
+        with patch('history_capture.visible',return_value=([('聊天',45)],'聊天',(0,0,560,520),61,1)),patch('vision.recognize',return_value=[]):
+            rows,count,_=hc.collect('聊天',d,steps=1,media=clips)
+        self.assertEqual(len(clips),3)
+        self.assertEqual(len(rows),3)
+        self.assertEqual(count,1)
+
+    def test_media_ui(self):
+        from app import Desk,tk
+        from sample_ui import media_sample
+        from chat_media import extract
+        root=tk.Tk()
+        root.withdraw()
+        desk=Desk(root,self.home/'media',lease_factory=lambda:None)
+        try:
+            i=desk.store.add('测试会话')
+            clips=extract(media_sample())
+            desk.store.store_capture(i,[('',p.marker) for p in clips],clips)
+            desk.refresh()
+            self.assertEqual(len(desk.thumbnails),3)
+            self.assertEqual(len(desk.assets.get_children()),3)
+            desk.entries.selection_set(desk.entries.get_children()[0])
+            with patch.object(desk,'preview_image') as view:
+                desk.view(None)
+                view.assert_called_once()
+            desk.assets.selection_set(desk.assets.get_children()[0])
+            desk.view_asset()
+            self.assertTrue(any(isinstance(c,tk.Toplevel) for c in root.winfo_children()))
+        finally:
+            desk.store.db.close()
+            root.destroy()

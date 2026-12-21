@@ -172,28 +172,9 @@ def title(frame,box):
     return normalize(''.join(t for t,_,_ in tokens))
 
 def previews(img):
-    import cv2, numpy as np
-    gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
-    edges=cv2.Canny(gray,45,125)
-    mask=cv2.morphologyEx(edges,cv2.MORPH_CLOSE,np.ones((9,9),np.uint8))
-    boxes,_=cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
-    for c in boxes:
-        x,y,w,h=cv2.boundingRect(c)
-        if w<92 or h<76 or w>img.shape[1]*.83 or h>img.shape[0]*.9: continue
-        roi=img[y:y+h,x:x+w]
-        sub=gray[y:y+h,x:x+w]
-        if sub.std()<22 or np.bincount(sub.ravel()).max()>.72*w*h: continue
-        if cv2.contourArea(c)<.55*w*h: continue
-        # Reject likely chat bubbles using text regions located by the bundled OCR network.
-        text_area=0
-        labels=[]
-        for text,score,box in recognize(roi):
-            if score<.60: continue
-            labels.append(text)
-            text_area+=cv2.contourArea(np.asarray(box,dtype=np.float32))
-        drawing=re.search('图纸|平面图|立面图|节点图|效果图|尺寸|设计|施工|比例|标注|版次|变更', ''.join(labels))
-        if not drawing and (text_area>.26*w*h or np.bincount(sub.ravel()).max()>.45*w*h): continue
-        yield cv2.imencode('.png',roi)[1].tobytes()
+    from chat_media import extract
+    for clip in extract(img):
+        yield clip.data
 
 def analyze(frame,configs):
     height,width=frame.shape[:2]
@@ -212,18 +193,20 @@ def is_counter(text):
     return bool(re.fullmatch(r'[›»↓>﹀]*\d+\+?条(?:新|未读)消息[›»↓>﹀]*',re.sub(r'\s','',text)))
 
 
-def bubble_rows(area,scale,reference=None,notices=None):
+def bubble_rows(area,scale,reference=None,notices=None,media=()):
     """Combine adjacent OCR lines only when aligned within one message bubble."""
     import numpy as np
     from chat_time import separator, LABEL
     rows=[]
     for text,score,points in recognize(area):
         if not text or score<.70: continue
+        x,y=map(min,zip(*points))
+        r,b=map(max,zip(*points))
+        if any(l<=(x+r)/2<=right and top<=(y+b)/2<=bottom
+               for l,top,right,bottom in (clip.box for clip in media)): continue
         if is_counter(text):
             if notices is not None: notices.append(text)
             continue
-        x,y=map(min,zip(*points))
-        r,b=map(max,zip(*points))
         if r<52*scale or x>area.shape[1]-48*scale: continue
         rows.append((y/scale,x/scale,r/scale,b/scale,text))
     lines=[]
@@ -235,12 +218,22 @@ def bubble_rows(area,scale,reference=None,notices=None):
             lines[-1][3]=max(b,lines[-1][3])
         else:
             lines.append([y,x,r,b,[(x,text)]])
+    for clip in media:
+        x,y,r,b=clip.box
+        lines.append([y/scale,x/scale,r/scale,b/scale,clip.marker])
+    lines.sort(key=lambda row:row[0])
     result=[]
     stamped=[]
     stamp=None
     speaker=''
     last_bottom=last_left=-100
     for y,x,r,b,parts in lines:
+        if isinstance(parts,str):
+            result.append((speaker if x<area.shape[1]/(2*scale) and 0<=y-last_bottom<=30 else '',parts))
+            stamped.append(stamp)
+            speaker=''
+            last_bottom=-100
+            continue
         text=''.join(t for _,t in sorted(parts))
         center=abs((x+r)/2-area.shape[1]/(2*scale))<30
         compact=re.sub(r'\s','',text).replace('：',':')
@@ -274,10 +267,14 @@ def bubble_rows(area,scale,reference=None,notices=None):
 
 
 def messages(frame,i,box,allow,scale=None,notices=None):
+    from chat_media import extract
     x,y,r,b=box
     area=frame[y:b,x:r]
+    clips=extract(area,scale or 1) if allow else []
     if scale:
-        text=bubble_rows(area,scale,notices=notices)
+        text=bubble_rows(area,scale,notices=notices,media=clips)
+    elif clips:
+        text=bubble_rows(area,1,notices=notices,media=clips)
     else:
         text='\n'.join(t for t,_ in read(area) if len(t)>1 and not is_counter(t) and not re.fullmatch(r'\d+:\d+|昨天|今天|以下为新消息',t))
-    return i,text,list(previews(area)) if allow else []
+    return i,text,clips

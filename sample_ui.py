@@ -21,3 +21,20 @@ def synthetic(title,body,dark=False):
         draw.text((345,130),body,font=font,fill=ink)
         draw.text((345,550),'输入草稿',font=font,fill=ink)
     return np.array(image.convert('RGB'))
+
+
+def media_sample(dark=False):
+    import cv2
+    base=30 if dark else 245
+    img=np.full((520,560,3),base,dtype=np.uint8)
+    for y in (25,242,418):
+        cv2.rectangle(img,(12,y),(48,y+36),(9,45,235),-1)
+    img[45:195,65:265]=np.random.default_rng(13).integers(0,256,(150,200,3),dtype=np.uint8)
+    bubble=47 if dark else 255
+    cv2.rectangle(img,(65,418),(130,457),(bubble,)*3,-1)
+    for x,y,r in [(128,309,55),(90,438,10)]:
+        cv2.circle(img,(x,y),r,(10,190,255),-1)
+        for sign in (-1,1):
+            cv2.circle(img,(x+sign*r//3,y-r//4),max(1,r//9),(0,0,0),-1)
+        cv2.ellipse(img,(x,y),(r//2,r//2),0,25,155,(0,0,0),max(1,r//12))
+    return img

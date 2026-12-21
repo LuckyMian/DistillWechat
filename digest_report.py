@@ -69,7 +69,7 @@ def html_report(chat,rows,files,summary,stamp):
         path=Path(f['path'])
         url=quote(path.as_posix())
         out.append('<article><small>'+escape(f['stamp']+'　'+f['source'])+'</small>　<a href="'+url+'">'+escape(path.name[13:])+'</a>')
-        if path.suffix.lower() in {'.jpg','.png','.jpeg','.webp','.bmp'}:
+        if path.suffix.lower() in {'.jpg','.png','.jpeg','.webp','.bmp','.gif'}:
             out.append('<img loading="lazy" src="'+url+'" alt="本地图片">')
         out.append('</article>')
     return '\n'.join(out+['</main></html>'])

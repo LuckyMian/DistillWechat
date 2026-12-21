@@ -102,7 +102,7 @@ class Driver:
             raise RuntimeError('微信成为前台，停止切换')
 
 
-def collect(name,driver,steps=3,progress=lambda _:None,newest=False):
+def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
     """Check the full title on every page before reading any message text."""
     import numpy as np
     key=vision.normalize(name)
@@ -171,5 +171,10 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False):
     lines=[]
     for j,area in enumerate(reversed(pages),1):
         progress(f'正在识别历史消息 · {j} / {len(pages)} 帧')
-        merge_page(lines,vision.bubble_rows(area,scale))
+        clips=[]
+        if media is not None:
+            from chat_media import extract
+            clips=extract(area,scale)
+            for clip in clips: media.setdefault(clip.marker,clip)
+        merge_page(lines,vision.bubble_rows(area,scale,media=clips))
     return list(dict.fromkeys(lines)),len(pages),status

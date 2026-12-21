@@ -3,9 +3,12 @@ import datetime as dt
 import hashlib, re, json, sqlite3, shutil, os, uuid
 from urllib.parse import quote
 from digest_report import key_points, line, html_report
+from chat_media import marker_key
 
 CATS = ('项目群','普通私聊','重要私聊','不监控')
 EXT = set('.png .jpg .jpeg .webp .bmp .pdf .doc .docx .xls .xlsx .ppt .pptx .zip .7z .txt .md .csv .dwg .psd .mp4'.split())
+IMAGE_TYPES={'.png','.jpg','.jpeg','.webp','.bmp','.gif'}
+EXT.update(IMAGE_TYPES)
 TIME = re.compile(r'(?:(?:今天|明天|后天|今晚|明早|明晚|下周[一二三四五六日天]?|周[一二三四五六日天]|星期[一二三四五六日天]|(?:\d{4}[-年/])?\d{1,2}[月/-]\d{1,2}日?)\s*)?(?:上午|下午|晚上|中午|早上)?\s*\d{1,2}(?:[点时](?:半|\d{1,2}分?)?|[:：]\d{2})|今天|明天|后天|今晚|明早|明晚|下周[一二三四五六日天]?|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}日?')
 def now():
     return dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -197,8 +200,10 @@ class Store:
             self.db.execute('DELETE FROM prefs WHERE k=?',('summary'+str(i),))
             self.db.execute('DELETE FROM chats WHERE id=?',(i,))
     def archive(self,i,file,source='手动原件',data=None):
-        if self.chat(i)['cat']!=CATS[0]: return 0
+        cat=self.chat(i)['cat']
+        if cat==CATS[-1]: return 0
         p=Path(file)
+        if cat!=CATS[0] and (p.suffix.lower() not in IMAGE_TYPES or source=='专用目录'): return 0
         if p.suffix.lower() not in EXT: return 0
         if data is None:
             with p.open('rb') as f: key=hashlib.file_digest(f,'sha256').hexdigest()
@@ -217,6 +222,23 @@ class Store:
             with self.db: self.db.execute('INSERT INTO assets(chat,stamp,path,source,key) VALUES(?,?,?,?,?)',(i,now(),str(dst.relative_to(self.directory(i))),source,key))
         finally: tmp.unlink(missing_ok=True)
         return 1
+
+    def store_capture(self,i,text,clips,screened=False):
+        if self.chat(i)['cat']==CATS[-1]: return 0,0
+        saved=0
+        accepted=set()
+        for clip in clips:
+            source=('AI 筛选' if screened and clip.kind=='图片' else '窗口')+clip.kind+'快照'
+            saved+=self.archive(i,clip.kind+'.png',source,clip.data)
+            accepted.add(clip.marker)
+        if isinstance(text,list):
+            text=[r for r in text if not marker_key(r[1]) or r[1] in accepted]
+        return self.ingest(i,text,'窗口 OCR'),saved
+
+    def linked_media(self,i,body):
+        key=marker_key(body)
+        if key:
+            return self.db.execute('SELECT * FROM assets WHERE chat=? AND substr(key,1,12)=?',(i,key)).fetchone()
     def report(self,i):
         c=self.chat(i)
         if c['cat']==CATS[-1]: return
