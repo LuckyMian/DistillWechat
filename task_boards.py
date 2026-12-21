@@ -7,6 +7,7 @@ from datetime import datetime
 
 import personal_tasks
 import revisions
+import wx_memory
 from chat_media import marker_key
 from history_capture import SYSTEM
 
@@ -102,7 +103,13 @@ def plan(store,i,manual=False):
     # Do not let a historical "done" close a more recent request.
     boundary=max((j for j,r in enumerate(rows) if r['id']<=last),default=-1)
     older=set() if manual or boundary<0 else {r['id'] for r in rows[:boundary] if r['id']>last}
+    corrections={}
+    if project:
+        for m in wx_memory.entries(store,i):
+            if m['kind']=='清单纠正':
+                corrections.setdefault(m['context'],m['answer'])
     return dict(chat=i,name=c['name'],cat=c['cat'],names=names,private=private,older=older,
+                corrections=corrections,
                 project=project,manual=manual,existing=existing,context=context,
                 selected=selected,previous=last,cursor=max(last,max(r['id'] for r in rows)))
 
@@ -118,6 +125,7 @@ def run(job,ask=None):
         current=[r for r in batch if r['id'] not in job['older']]
         if job['project'] and current:
             items=revisions.update(items,pairs(current),ask=ask,
+                                   corrections=job['corrections'],
                                    previous=previous[-1]['body'] if previous else '')
         # Only a standalone ping needs a neighbour across a batch boundary.
         carry=previous[-1:] if not job['private'] else []

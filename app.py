@@ -44,6 +44,8 @@ class Desk:
         self.composer=Composer(self)
         from board_ui import Boards
         self.boards=Boards(self)
+        from memory_ui import Twin
+        self.twin=Twin(self)
         self.thumbnails={}
         self.refresh()
         self.status('开始监控将锁定微信主窗口并自动切换新消息，可能标为已读。暂停监控可解锁。')
@@ -94,6 +96,7 @@ class Desk:
         c=self.store.chat(i)
         if not confirm('移除会话',f"删除「{c['name']}」的本地记录、设置、报告和归档副本？不会改动微信和原文件。此操作不能撤销。"): return
         self.store.forget(i)
+        self.twin.invalidate(i)
         self.composer.drafts.pop((i,c['name']),None)
         self.refresh()
         self.status('已移除本地会话。若启用自动发现，同一标题可能重新登记。')
@@ -135,6 +138,7 @@ class Desk:
         c=self.store.chat(self.current)
         self.composer.select(c)
         self.boards.refresh()
+        self.twin.refresh()
         self.ai_text.clear()
         if c and c['cat']!=CATS[-1]:
             from digest_report import key_points,line
@@ -234,6 +238,7 @@ class Desk:
         self.generation+=1
         self.store.category(i,cat)
         self.boards.recategorized(i)
+        self.twin.invalidate(i)
         self.store.set('summary'+str(i),'')
         if cat==CATS[-1]:
             self.bind_conf('')
@@ -297,6 +302,7 @@ class Desk:
             with self.store.db:
                 self.store.db.execute("UPDATE entries SET author=?,stamp=?,due=?,body=?,tags=?,source='人工核对',display_order=NULL WHERE id=?",(*vals,tag.currentText(),r['id']))
             self.generation+=1
+            self.twin.invalidate(r['chat'])
             self.store.set('summary'+str(r['chat']),'')
             self.store.report(r['chat'])
             self.details()
@@ -316,6 +322,7 @@ class Desk:
         r=self.selected()
         if confirm('确认删除','从本地记录和自动整理文档中删除所选内容？'):
             with self.store.db: self.store.db.execute('DELETE FROM entries WHERE id=?',(r['id'],))
+            self.twin.invalidate(r['chat'])
             self.store.set('summary'+str(r['chat']),'')
             self.generation+=1
             self.store.report(r['chat'])
@@ -639,6 +646,7 @@ class Desk:
             text,pages,state,clips,failed,group=data
             count,saved=self.store.store_capture(i,text,clips,bool(model))
             self.boards.observe(i,newest,group,bool(count))
+            if count: self.twin.observe(i)
             if count or saved:
                 self.store.report(i)
                 self.details()
@@ -655,6 +663,7 @@ class Desk:
             self.status('微信窗口已变化或接管失效，监控已暂停')
             return
         if self.composer.pending: return
+        self.twin.tick()
         if self.boards.tick(): return
         if self.requested and not self.busy:
             target=self.requested
@@ -751,6 +760,7 @@ class Desk:
                 i,text,pics=result
                 count,n=self.store.store_capture(i,text,pics,bool(model and self.store.chat(i)['cat'] in PROJECTS))
                 self.boards.observe(i,True,group,bool(count))
+                if count: self.twin.observe(i)
                 if n or count: copied.add(i)
                 total=len(text) if isinstance(text,list) else len(text.splitlines())
                 where='已选会话' if i==self.current else '其他会话'
@@ -837,12 +847,18 @@ def selftest():
             output=boards.run(job,lambda *_:'{"修改":[{"消息":1,"要求":"按钮改成蓝色","替换编号":0}]}')
             assert not boards.commit(db,job,output)
             assert boards.settings(db,project)['items'][0][1:4]==['完成','甲','乙']
+            import wx_memory, shadow_reply
+            db.ingest(project,[('甲','帮我看一下'),('我','发张图我看看')],'窗口 OCR')
+            assert wx_memory.learn(db,project)==1
+            wx_memory.remember(db,project,'回复纠正','帮我看一下','图发我瞅瞅')
+            answer=shadow_reply.draft([('甲','帮我看一下')],wx_memory.entries(db,project),ask=lambda *_:'{}')
+            assert answer['text']=='图发我瞅瞅'
             clips=extract(media_sample(True))
             assert [p.kind for p in clips]==['图片']
             chat=db.add('图片测试',CATS[1])
             assert db.store_capture(chat,[('',p.marker) for p in clips],clips)==(1,1)
         finally: db.db.close()
-    return '自检通过 · 自动识别会话 / 中文 OCR / 标题校验 / 分类 / 去重 / 忽略 / 图片 / 归档 / 文档 / 修改清单 / UIA'
+    return '自检通过 · 自动识别会话 / 中文 OCR / 标题校验 / 分类 / 去重 / 忽略 / 图片 / 归档 / 文档 / 修改清单 / 个人记忆 / 拟稿 / UIA'
 
 def main():
     qt=application()

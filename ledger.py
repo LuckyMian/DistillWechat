@@ -180,13 +180,16 @@ class Store:
         # An undated bubble immediately above a known message belongs before it,
         # even when it was discovered later by scrolling up.
         right=None
+        right_id=None
         for t,rowid,changed in reversed(batch):
             row=self.db.execute('SELECT COALESCE(display_order,unixepoch(stamp)),source FROM entries WHERE id=?',(rowid,)).fetchone()
             if not row or row[0] is None: continue
-            if not t and right is not None and row[0]>=right and '采集时间' in row[1]:
+            if (not t and right is not None and (row[0],rowid)>(right,right_id)
+                    and '采集时间' in row[1]):
                 right-=.001
                 self.db.execute('UPDATE entries SET display_order=? WHERE id=?',(right,rowid))
             else: right=row[0]
+            right_id=rowid
     def ingest(self,i,text,source='手动',author='',stamp=''):
         chat=self.chat(i)
         if chat['cat']==CATS[-1]: return 0

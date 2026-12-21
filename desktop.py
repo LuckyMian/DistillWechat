@@ -29,7 +29,7 @@ QPushButton#primary {background:#45d5b1;color:#092922;border-color:#45d5b1}
 QPushButton#primary:hover {background:#78e7c9}
 QPushButton:disabled {color:#8796ab;background:#202a39}
 QTabWidget::pane, QTabWidget QStackedWidget, QTabWidget QWidget#panel {border:none;background:#192230}
-QTabBar::tab:top {height:34px;padding:2px 16px}
+QTabBar::tab:top {height:34px;padding:2px 10px}
 QTabBar::tab {background:#192230;color:#a6b6ca;border:none;border-bottom:3px solid #2b3748;padding:10px 15px;min-width:34px}
 QTabBar::tab:selected {color:#5ce3c2;border-color:#48d7b5;font-weight:600}
 QTabBar::tab:hover {background:#243644}

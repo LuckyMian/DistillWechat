@@ -18,6 +18,7 @@ class Composer:
         self.edit.setClearButtonEnabled(True)
         self.edit.textChanged.connect(self.changed)
         bar.addWidget(self.edit,1)
+        button(bar,'像我回复',lambda:desk.twin.generate(selected=True))
         self.submit = button(bar,'发送到微信',self.send,True)
         self.edit.returnPressed.connect(self.send)
 
@@ -81,6 +82,7 @@ class Composer:
         def finish(error):
             self.pending = False
             if not error:
+                d.twin.sent(key[0],text)
                 self.drafts.pop(key,None)
                 if self.current==key:
                     self.edit.clear()

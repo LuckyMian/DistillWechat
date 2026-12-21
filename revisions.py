@@ -124,14 +124,19 @@ def explicit_revision(items,text):
     return [(m[1]+'改成'+m[2],index+1)]
 
 
-def update(items,rows,ask=None,previous=''):
+def update(items,rows,ask=None,previous='',corrections=None):
     result=[list(item) for item in items]
-    rows=[(a,t.strip()) for a,t in rows if t.strip() and not ECHO.search(t)]
+    corrections=corrections or {}
+    rows=[(a,t.strip()) for a,t in rows if t.strip() and not ECHO.search(t)
+          and corrections.get(t.strip())!='忽略']
     if not rows: return result
     events=proposals(result,rows,ask)
     for no,(author,text) in enumerate(rows,1):
         close(result,author,text)
         changes=events.get(no) or explicit_revision(result,text)
+        approved=corrections.get(text)
+        if approved and len(approved)<=60 and approved.isprintable() and not PRIVATE.search(approved):
+            changes=[(approved,0)]
         for desc,ref in changes:
             duplicate=next((item for item in result if desc==item[0]),None)
             if duplicate:

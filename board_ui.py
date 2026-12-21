@@ -5,6 +5,8 @@ import threading
 import time
 
 from PySide6.QtWidgets import QLineEdit, QInputDialog, QPlainTextEdit
+import cloud_key
+import wx_memory
 from desktop import Table, panel, label, combo, check, button, confirm, dialog
 import task_boards as boards
 import history_capture
@@ -58,14 +60,64 @@ class Boards:
         self.outbox.clear()
         self.note.setText('设置已保存。已有记录可点「整理最近 60 条」重新识别。')
 
+    def credentials(self):
+        d=self.d
+        home=d.store.home
+        win,layout=dialog(d.root,'DeepSeek 官方接口')
+        win.setMinimumWidth(520)
+        label(layout,'只向 api.deepseek.com 检测可用模型，不发送对话。')
+        field=QLineEdit()
+        field.setEchoMode(QLineEdit.Password)
+        field.setPlaceholderText('输入官方 API 密钥，留空可检测已存的密钥')
+        layout.addWidget(field)
+        note=label(layout,'保存后仅本机当前 Windows 用户可读取，随账号切换。')
+        bar=panel(layout,True)
+        def test():
+            token=field.text().strip() or cloud_key.load(home) or self.token
+            if not token:
+                note.setText('请先输入密钥。')
+                return
+            if d.busy:
+                note.setText('正在采集，请稍后再试。')
+                return
+            def run():
+                try: return cloud_key.test(token)
+                except RuntimeError as exc: return str(exc)
+            def finish(msg):
+                d.status(msg)
+                from shiboken6 import isValid
+                if isValid(note): note.setText(msg)
+            d.work(run,finish)
+            note.setText('正在检测…')
+        def save():
+            token=field.text().strip()
+            cloud_key.save(home,token)
+            self.token=token
+            self.epoch+=1
+            field.clear()
+            note.setText('已加密保存。可在「修改清单与个人任务」选择 DeepSeek。')
+        def clear():
+            cloud_key.clear(home)
+            self.epoch+=1
+            self.token=''
+            field.clear()
+            self.cloud_enabled=False
+            self.model.setCurrentIndex(0)
+            note.setText('已清除本账号加密文件，已切回本地。环境变量未改动。')
+        button(bar,'检测连接',test)
+        button(bar,'加密保存',save,True)
+        button(bar,'清除已存密钥',clear)
+        win.open()
+
     def cloud(self,_):
         self.epoch+=1
         self.outbox.clear()
         self.cloud_enabled=False
         if not self.model.currentIndex(): return
-        if not confirm('启用 DeepSeek','本次运行将向 DeepSeek 发送需分析的群消息、发言人、修改清单及私聊任务候选。仅在确定可外发时启用。继续？'):
+        if not confirm('启用 DeepSeek','本次运行将向 DeepSeek 官方接口发送需分析的群消息、发言人、清单、私聊任务候选，以及拟稿使用的上下文、风格和相关记忆。确定可以外发并启用？'):
             self.model.setCurrentIndex(0)
             return
+        self.token=cloud_key.load(self.d.store.home) or self.token
         if not self.token:
             key,ok=QInputDialog.getText(self.d.root,'DeepSeek','API 密钥（仅本次运行使用）',QLineEdit.Password)
             if not ok or not key.strip():
@@ -197,6 +249,12 @@ class Boards:
         boards.save(d.store,i,state)
         self.refresh()
         self.note.setText('已在本地更正。可点击「发送当前清单」同步到群。')
+        if d.twin.learn.isChecked() and choice in ('修改文字','移除误判'):
+            try:
+                answer=row[0] if choice=='修改文字' else '忽略'
+                wx_memory.remember(d.store,i,'清单纠正',original[4],answer)
+            except ValueError:
+                self.note.setText('清单已更正。本条未写入记忆，请检查是否含敏感内容。')
 
     def manual(self):
         if self.active:
@@ -240,6 +298,8 @@ class Boards:
                 if not job['manual']: self.pending[i]=(time.monotonic()+90,False)
             else:
                 publish=boards.commit(d.store,job,result)
+                if not job['manual'] and allowed and d.running and result[1]:
+                    d.twin.queue_task(i,result[1][-1][0])
                 if publish and allowed:
                     self.outbox[i]=time.monotonic()+3
                 self.refresh()
