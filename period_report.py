@@ -38,7 +38,7 @@ def records(store,start,end,category='',domain='',changes=False,chat=None):
         if category not in ('',ALL_PROJECTS,*PROJECTS): return []
         category,domain = category or ALL_PROJECTS,'公司'
     cats = PROJECTS if category==ALL_PROJECTS else (category,)*3
-    rows = store.db.execute("""SELECT e.*,c.name,c.cat FROM entries e JOIN chats c ON e.chat=c.id
+    rows = store.db.execute("""SELECT e.*,c.name,c.cat FROM visible_entries e JOIN chats c ON e.chat=c.id
         WHERE c.cat!='不监控' AND (?='' OR c.cat IN (?,?,?)) AND (?='' OR c.domain=?)
         AND (? IS NULL OR e.chat=?) AND datetime(e.stamp) BETWEEN datetime(?) AND datetime(?)
         ORDER BY c.name,e.chat,COALESCE(e.display_order,unixepoch(e.stamp)),e.stamp,e.id""",

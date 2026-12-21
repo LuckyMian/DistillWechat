@@ -14,6 +14,12 @@ TIME = re.compile(r'(?:(?:今天|明天|后天|今晚|明早|明晚|下周[一�
 def now():
     return dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
+def is_group_notice(body):
+    compact=re.sub(r'[\s"“”‘’\x27]+','',body).rstrip('。.!！')
+    return bool(re.fullmatch(
+        r'.+邀请.+加入了群聊|.+与群里其他人都不是朋友关系[,，]?请注意隐私安全',
+        compact))
+
 def classify(body, cat):
     when = TIME.search(body)
     chinese = re.search(r'(?:今天|明天|后天|今晚|明早|明晚|下周[一二三四五六日天]|周[一二三四五六日天])?(?:上午|下午|晚上|中午|早上)?[零一二两三四五六七八九十]{1,3}点(?:半|一刻|三刻|[零一二三四五六七八九十]+分)?',body)
@@ -80,9 +86,12 @@ class Store:
         self.home.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.home/'local.db')
         self.db.row_factory = sqlite3.Row
+        self.db.create_function('is_group_notice',1,is_group_notice)
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS chats(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,cat TEXT,folder TEXT DEFAULT '', config TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY,chat INTEGER,stamp TEXT,author TEXT,body TEXT,tags TEXT,due TEXT,source TEXT,key TEXT,done INTEGER DEFAULT 0,UNIQUE(chat,key));
+        CREATE TEMP VIEW visible_entries AS SELECT * FROM entries
+            WHERE source='人工核对' OR NOT is_group_notice(body);
         CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY,chat INTEGER,stamp TEXT,path TEXT,source TEXT,key TEXT,UNIQUE(chat,key));
         CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,v TEXT);
         """)
@@ -119,7 +128,7 @@ class Store:
                     if row['source']=='人工核对': continue
                     self.db.execute('UPDATE entries SET tags=?,due=? WHERE id=?',(*classify(row['body'],cat),row['id']))
     def rows(self,i):
-        return self.db.execute('''SELECT * FROM entries WHERE chat=?
+        return self.db.execute('''SELECT * FROM visible_entries WHERE chat=?
             ORDER BY COALESCE(display_order,unixepoch(stamp)),stamp,id''',(i,)).fetchall()
 
     def window_entry(self,i,t,a,line,key,tags,due,claimed):
@@ -184,6 +193,7 @@ class Store:
         claimed=set()
         with self.db:
             for t,a,line in parse_lines(text,source,author,stamp):
+                if is_group_notice(line): continue
                 key=digest(json.dumps([t,a,line],ensure_ascii=False).encode())
                 tags,due=classify(line,chat['cat'])
                 if source=='窗口 OCR':

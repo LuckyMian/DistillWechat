@@ -62,7 +62,7 @@ def candidates(db):
         SELECT e.*,c.name,c.cat,c.domain,
         lag(substr(author,1,16)||'：'||substr(body,1,55)) OVER timeline AS previous,
         lead(substr(author,1,16)||'：'||substr(body,1,55)) OVER timeline AS following
-        FROM entries e JOIN chats c ON e.chat=c.id WHERE c.cat!='不监控'
+        FROM visible_entries e JOIN chats c ON e.chat=c.id WHERE c.cat!='不监控'
         WINDOW timeline AS (PARTITION BY chat ORDER BY COALESCE(display_order,unixepoch(stamp)),stamp,e.id))
         SELECT * FROM context WHERE done=0 AND (tags LIKE '%催办%' OR tags LIKE '%约定%'
         OR tags LIKE '%待办%' OR tags LIKE '%修改%' OR tags LIKE '%风险%')

@@ -16,6 +16,15 @@ class LedgerCaptureTests(unittest.TestCase):
     def collect(self,rows):
         return self.store.ingest(self.chat,rows,'窗口 OCR')
 
+    def test_group_notices(self):
+        notices=['示例用户”邀请"Test"加入了群聊','“甲” 邀请 “乙” 加入了群聊',
+                 '"test"与群里其他人都不是朋友关系，请注意隐私安全']
+        self.assertEqual(self.collect([('',s) for s in notices]),0)
+        self.assertEqual(self.collect([('甲','请注意隐私安全'),('乙','请邀请小王加入群聊')]),2)
+        self.store.db.execute("INSERT INTO entries(chat,body,source) VALUES(?,?,?)",
+                              (self.chat,notices[0],'窗口 OCR'))
+        self.assertEqual(len(self.store.rows(self.chat)),2)
+
     def test_repeat_upgrade_and_replay(self):
         rows=[('小张','收到'),('我','明天再确认'),('小张','收到'),('小张','收到')]
         dated=[(*r,'2026-12-21 14:30') for r in rows]

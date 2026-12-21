@@ -42,7 +42,7 @@ def records(store,ids,keyword='',limit=30):
         chat = store.chat(i)
         if not chat or chat['cat']==CATS[-1]:
             continue
-        rows = store.db.execute("""SELECT * FROM entries WHERE chat=? AND instr(body,?)
+        rows = store.db.execute("""SELECT * FROM visible_entries WHERE chat=? AND instr(body,?)
             ORDER BY COALESCE(display_order,unixepoch(stamp)) DESC,stamp DESC,id DESC LIMIT ?""",
             (i,keyword.strip(),limit))
         for r in rows:
