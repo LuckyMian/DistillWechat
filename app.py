@@ -805,20 +805,7 @@ def main():
             dest.write_text(result+' / GUI OK',encoding='utf8')
         except Exception: dest.write_text(traceback.format_exc(),encoding='utf8')
         return
-    root=QWidget()
-    base=Path(os.environ['LOCALAPPDATA'])
-    home=base/'DistillWechat'
-    legacy=base/'WeixinDesk'
-    if not (home/'local.db').exists() and (legacy/'local.db').is_file():
-        home=legacy
-    desk=Desk(root,home)
-    QTimer.singleShot(600,root,lambda:desk.scan_list(startup=True))
-    sys.excepthook=lambda t,e,b:desk.error(e)
-    root.show()
-    try: qt.exec()
-    finally:
-        desk.generation+=1
-        if desk.lease: desk.lease.close()
-        if desk.capture: desk.capture.close()
+    from accounts import run_profiles
+    run_profiles(qt, Path(os.environ['LOCALAPPDATA']), Desk)
 
 if __name__=='__main__': main()
