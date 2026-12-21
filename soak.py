@@ -1,9 +1,8 @@
 """Timed regression with synthetic frames only. Never calls Windows capture."""
 from pathlib import Path
-import time, tempfile, json, traceback, os, sqlite3
+import time, tempfile, traceback
 import tkinter as tk
-from PIL import Image, ImageDraw, ImageFont
-import numpy as np
+from sample_ui import synthetic
 from app import Desk, CATS, vision, now
 
 log=Path('stability.log')
@@ -24,8 +23,7 @@ def run():
         folder=Path(d)/'input'
         folder.mkdir()
         desk.folder(str(folder))
-        cfg=dict(head=[0,0,280,76],body=[0,80,640,300],size=[640,300],token='模拟项目')
-        desk.bind_conf(json.dumps(cfg))
+        store.set('default',CATS[-1])
         desk.discover.set(True)
         desk.delay.set('5')
         errors=[]
@@ -33,17 +31,12 @@ def run():
         root.report_callback_exception=lambda t,e,b:errors.append(repr(e))
         desk.toggle.invoke()
         captures=0
-        font=ImageFont.truetype('C:/Windows/Fonts/msyh.ttc',28)
         def fake():
             nonlocal captures
             captures+=1
-            image=Image.new('RGB',(640,300),'white')
-            draw=ImageDraw.Draw(image)
             title=['模拟项目','模拟项目','模拟忽略','其他会话','其他会话','模拟项目'][captures%6]
-            draw.text((20,15),title,font=font,fill='black')
             body='请明天提交修改方案 '+str(captures//6) if title=='模拟项目' else '禁止写入'
-            draw.text((20,115),body,font=font,fill='black')
-            return np.array(image)[:,:,::-1].copy()
+            return synthetic(title,body)
         vision.grab=fake
         start=time.monotonic()
         last=-1
@@ -73,7 +66,8 @@ def run():
         record('PASS',captures,len(store.rows(x)),len(store.files(x)))
         store.db.close()
         root.destroy()
-try: run()
-except Exception:
-    record(traceback.format_exc())
-    raise
+if __name__=='__main__':
+    try: run()
+    except Exception:
+        record(traceback.format_exc())
+        raise

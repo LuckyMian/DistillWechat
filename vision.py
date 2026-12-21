@@ -115,7 +115,10 @@ def analyze(frame,configs):
         if cache[box] and cache[box]==conf['token']: found.append((i,conf,allow))
     if len(found)!=1: return None
     i,conf,allow=found[0]
-    x,y,r,b=conf['body']
+    return messages(frame,i,conf['body'],allow)
+
+def messages(frame,i,box,allow):
+    x,y,r,b=box
     area=frame[y:b,x:r]
     lines=[t for t,_ in read(area) if len(t)>1 and not re.fullmatch(r'\d+:\d+|昨天|今天|以下为新消息',t)]
     return i,'\n'.join(lines),list(previews(area)) if allow else []

@@ -121,3 +121,58 @@ class TestStore(unittest.TestCase):
         finally:
             desk.store.db.close()
             root.destroy()
+
+    def test_auto_list(self):
+        from sample_ui import synthetic
+        import autochat,cv2
+        for dark,scale in [(True,1),(False,1.25),(True,1.5)]:
+            image=synthetic('模拟项目 (12)','请明天提交修改方案',dark)
+            image=cv2.resize(image,None,fx=scale,fy=scale)
+            names,title,box=autochat.scan(image)
+            self.assertEqual(names,['模拟项目','模拟忽略','其他会话'])
+            self.assertEqual(title,'模拟项目')
+            self.assertLess(box[3],496*scale)
+            self.assertGreater(box[1],78*scale)
+        self.assertEqual(autochat.scan(synthetic('','')),(names,'',None))
+
+    def test_auto_sync(self):
+        import autochat
+        self.s.set('default','不监控')
+        i=self.s.add('原会话','项目群')
+        self.assertEqual(autochat.sync(self.s,['原会话','测试项目…','原会话']),1)
+        self.assertEqual(self.s.chat(i)['cat'],'项目群')
+        self.assertEqual(autochat.sync(self.s,['测试项目…'],'测试项目甲'),1)
+        self.assertEqual(autochat.sync(self.s,['测试项目…']),0)
+        rows=[tuple(r) for r in self.s.db.execute('SELECT id,name,cat FROM chats')]
+        self.assertEqual(len(rows),2)
+        self.assertIsNone(autochat.resolve(['测试项目…'],'测试项目甲',rows))
+        self.assertIsNone(autochat.resolve(['原会话','原会话'],'原会话',rows))
+        self.assertEqual(autochat.resolve(['原会话'],'原会话',rows),(i,'项目群'))
+
+    def test_auto_monitor(self):
+        from app import Desk,tk
+        from sample_ui import synthetic
+        root=tk.Tk()
+        root.withdraw()
+        desk=Desk(root,self.home/'monitor')
+        try:
+            def immediate(fn,callback): callback(fn())
+            desk.work=immediate
+            with patch('vision.grab',return_value=synthetic('模拟项目','请明天提交修改方案')):
+                desk.scan_list(startup=True)
+                self.assertEqual(len(desk.list.get_children()),3)
+                i=desk.store.add('模拟项目')
+                self.assertFalse(desk.store.rows(i))
+                desk.switch()
+                desk.tick()
+                text=''.join(r['body'] for r in desk.store.rows(i))
+                self.assertIn('修改',text)
+                self.assertNotIn('草稿',text)
+                desk.store.category(i,'不监控')
+                desk.next=0
+                with patch('vision.messages') as spy:
+                    desk.tick()
+                    spy.assert_not_called()
+        finally:
+            desk.store.db.close()
+            root.destroy()

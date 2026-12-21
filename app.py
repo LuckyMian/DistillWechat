@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog as fd, messagebox as mb, simpledialog
 from ledger import Store, CATS, EXT, now
 import vision
+import autochat
 import localai
 
 BG='#F2F5F8'
@@ -52,7 +53,6 @@ class Desk:
         self.generation=0
         self.events=queue.Queue()
         self.scanned={}
-        self.candidate=''
         self.reviewed={}
         root.title('DistillWechat   /   微信会话整理')
         root.geometry(f'{min(1180,root.winfo_screenwidth()-40)}x{min(760,root.winfo_screenheight()-95)}')
@@ -83,12 +83,13 @@ class Desk:
         side.pack_propagate(False)
         top=row(side,padx=12,pady=14)
         label(top,'会话',14,INK,True).pack(side='left')
-        button(top,'＋ 添加',self.add,True,'right')
+        button(top,'添加',self.add,False,'right')
+        button(top,'识别微信',self.scan_list,True,'right')
         self.search=tk.StringVar()
         search=ttk.Entry(side,textvariable=self.search)
         search.pack(fill='x',padx=12,ipady=4)
         self.search.trace_add('write',lambda *_:self.refresh())
-        label(side,'按会话名或分类搜索',9,MUTED).pack(anchor='w',padx=12,pady=(2,8))
+        label(side,'按名称搜索 · 点击分类可修改',9,MUTED).pack(anchor='w',padx=12,pady=(2,8))
         self.default=ttk.Combobox(side,values=CATS,state='readonly')
         self.default.set(self.store.pref('default',CATS[1]))
         self.default.pack(side='bottom',fill='x',padx=12,pady=(0,18))
@@ -96,6 +97,7 @@ class Desk:
         label(side,'新增会话默认分类',9,MUTED).pack(side='bottom',anchor='w',padx=12,pady=6)
         self.list=table(side,[('名称',138),('分类',86)])
         self.list.bind('<<TreeviewSelect>>',self.select)
+        self.list.bind('<Button-1>',self.category_menu)
         main=tk.Frame(root,bg=BG)
         main.pack(fill='both',expand=True,padx=(0,16),pady=(16,0))
         heading=row(main,pady=(0,14))
@@ -140,15 +142,16 @@ class Desk:
         self.watchnote=label(assets,'',9,MUTED,wraplength=640,justify='left')
         self.watchnote.pack(anchor='w',pady=12)
         self.assets=table(assets,[('归档时间',154),('来源',135),('文件',320)])
-        label(capture,'绑定当前微信聊天',15,INK,True).pack(anchor='w')
-        for line in ['1   在微信中手动打开对应聊天，保持窗口非最小化。允许被其他窗口遮挡。',
-                     '2   点击下方按钮，在预览中依次框选完整聊天标题和消息区，避开侧栏与输入框。',
-                     '3   确认识别结果后开始监控。仅处理已绑定且标题匹配的当前聊天。',
-                     '窗口尺寸、分栏位置或群名变化后请重新绑定。同名聊天请勿绑定。']:
+        label(capture,'自动识别微信会话',15,INK,True).pack(anchor='w')
+        for line in ['1   保持微信主窗口打开并显示会话列表。启动时自动识别可见名称。',
+                     '2   点击左侧列表的分类即可修改。滚动微信列表后可点击「识别微信」补充。',
+                     '3   开始监控后定时更新列表，只采集标题唯一匹配的当前聊天可见消息。',
+                     '未打开聊天也可识别列表。微信可以被遮挡，但请勿最小化。']:
             label(capture,line,10,MUTED).pack(anchor='w',pady=5)
         a=row(capture,pady=16)
-        button(a,'获取窗口并框选',self.calibrate,True)
-        button(a,'解除窗口绑定',lambda:self.bind_conf(''))
+        button(a,'识别微信',self.scan_list,True)
+        button(a,'高级：手动框选',self.calibrate)
+        button(a,'清除手动设置',lambda:self.bind_conf(''))
         self.bound=label(capture,'',10,GREEN)
         self.bound.pack(anchor='w')
         self.pics=tk.BooleanVar(value=self.store.pref('preview')=='1')
@@ -160,8 +163,8 @@ class Desk:
         self.delay.set(self.store.pref('seconds','10'))
         self.delay.pack(side='left')
         self.delay.bind('<<ComboboxSelected>>',lambda _:self.store.set('seconds',self.delay.get()))
-        self.discover=tk.BooleanVar(value=self.store.pref('discover')=='1')
-        tk.Checkbutton(capture,text='自动发现新会话（同一标题框连续两次匹配，只登记名称，正文仍需绑定）',
+        self.discover=tk.BooleanVar(value=self.store.pref('auto_list','1')=='1')
+        tk.Checkbutton(capture,text='启动时自动识别，监控时自动添加新会话（关闭后仅使用手动框选）',
             variable=self.discover,command=self.discovery_setting,bg=WHITE,fg=INK).pack(anchor='w',pady=8)
         label(capture,'文字识别可能误读、拆行或漏读，约定与截止时间请核对。',9,MUTED,wraplength=660,justify='left').pack(anchor='w')
         label(ai,'本地模型整理',15,INK,True).pack(anchor='w')
@@ -194,15 +197,15 @@ class Desk:
         self.console.pack(fill='both',expand=True)
         root.report_callback_exception=lambda t,e,b:self.error(e)
         self.refresh()
-        self.status('请添加会话，再导入记录或绑定窗口。可在诊断页载入示例。')
+        self.status('保持微信列表可见，点击「识别微信」即可导入会话名称。')
         root.after(100,self.pump)
         root.after(500,self.tick)
 
     def guide(self):
         mb.showinfo('DistillWechat · 使用说明',
-            '① 先加载示例，或添加会话并选择分类。不监控会话不会整理正文。\n\n'
+            '① 启动时自动识别微信可见会话。点击左侧分类即可修改。不监控会话不会整理正文。\n\n'
             '② 粘贴文字或导入 TXT。支持“2026-12-20 15:20 小林：明天开会”。双击记录可修正。\n\n'
-            '③ 自动采集需在窗口采集页绑定，标题要完整且唯一，消息框不要含输入区。仅能获取当前聊天可见部分，不会切换、翻页或还原微信。\n\n'
+            '③ 开始监控后自动匹配当前标题和消息区，仅能获取当前聊天可见部分，不会切换、翻页或还原微信。\n\n'
             '④ 项目群可选专用目录。请把已下载的原件放到该目录。项目预览图仅为画面裁剪，可能漏识别。\n\n'
             '⑤ 整理文档为自动生成的 Markdown，手工编辑前请另存。打印预览在浏览器打开，可打印成 PDF。\n\n'
             '⑥ 本地 AI 需另配 Ollama 模型。离线要点和 OCR 无需该服务。退出软件会停止监控。')
@@ -281,11 +284,12 @@ class Desk:
             if points: text+='\n\n离线要点（原文摘录）\n\n'+'\n\n'.join(line(r) for r in points)
             self.ai_text.insert('1.0',text)
         self.ai_text.config(state='disabled')
-        self.title.config(text=c['name'][:13] if c else '添加首个会话')
+        self.title.config(text=c['name'][:13] if c else '等待识别微信')
         self.cat.set(c['cat'] if c else '')
         self.cat.config(state='readonly' if c else 'disabled')
         for t in [self.entries,self.tasks,self.assets]: t.delete(*t.get_children())
-        self.bound.config(text='当前会话已绑定' if c and c['config'] else '当前会话未绑定')
+        self.bound.config(text='自动识别已启用 · 无需框选' if self.discover.get() else
+                          ('已手动绑定' if c and c['config'] else '手动模式 · 未绑定'))
         self.watchnote.config(text='仅项目群可归档。监控时会复制专用目录内已有及新增的支持文件，请勿选择混合目录。\n'+(c['folder'] if c and c['folder'] else '未绑定目录'))
         if c and c['cat']!=CATS[-1]:
             for r in reversed(self.store.rows(self.current)):
@@ -311,6 +315,22 @@ class Desk:
             self.search.set('')
             self.current=i
             self.refresh()
+
+    def category_menu(self,event):
+        item=self.list.identify_row(event.y)
+        if not item or self.list.identify_column(event.x)!='#2': return
+        self.list.selection_set(item)
+        self.select(None)
+        menu=tk.Menu(self.root,tearoff=False)
+        def choose(cat):
+            self.current=int(item)
+            self.cat.set(cat)
+            self.change(None)
+        for cat in CATS:
+            menu.add_command(label=cat,command=lambda cat=cat:choose(cat))
+        try: menu.tk_popup(event.x_root,event.y_root)
+        finally: menu.grab_release()
+        return 'break'
 
     def change(self,_):
         i=self.current
@@ -463,9 +483,31 @@ class Desk:
         self.generation+=1
 
     def discovery_setting(self):
-        self.candidate=''
         self.generation+=1
-        self.store.set('discover',str(int(self.discover.get())))
+        self.store.set('auto_list',str(int(self.discover.get())))
+        self.details()
+
+    def scan_list(self, startup=False):
+        if startup and (self.busy or self.running or not self.discover.get()): return
+        if self.busy:
+            self.status('正在识别，请稍候')
+            return
+        def scan():
+            try: return autochat.scan(vision.grab())
+            except Exception as e: return str(e) if isinstance(e,RuntimeError) else type(e).__name__
+        def finish(data):
+            if isinstance(data,str):
+                self.status(data+' · 可点击「识别微信」重试')
+                return
+            names,title,_=data
+            if not names:
+                self.status('未识别到会话，请在微信中显示聊天列表后重试')
+                return
+            n=autochat.sync(self.store,names,title)
+            self.refresh()
+            self.status(f'识别到 {len(names)} 个可见会话，新增或补全 {n} 个 · 点击左侧分类即可修改')
+        self.work(scan,finish)
+        self.status('正在识别微信会话名称…')
 
     def save_model(self):
         model=self.model.get().strip()
@@ -497,6 +539,9 @@ class Desk:
         self.details()
 
     def calibrate(self):
+        if self.discover.get():
+            self.status('自动模式无需框选。若要使用手动模式，请先关闭自动识别。')
+            return
         i=self.need()
         if self.running: self.switch()
         self.work(vision.grab,lambda img:self.boxes(i,img) if self.current==i else None)
@@ -577,11 +622,10 @@ class Desk:
         else: callback(result)
 
     def switch(self):
-        if not self.running and not self.store.db.execute("SELECT 1 FROM chats WHERE cat!='不监控' AND (config!='' OR folder!='')").fetchone():
+        if not self.running and not self.discover.get() and not self.store.db.execute("SELECT 1 FROM chats WHERE cat!='不监控' AND (config!='' OR folder!='')").fetchone():
             self.tabs.select(3)
             raise ValueError('请先绑定窗口区域或项目专用目录')
         self.running=not self.running
-        self.candidate=''
         self.generation+=1
         self.toggle.config(text='暂停监控' if self.running else '开始监控')
         self.state.config(text='●  监控中' if self.running else '●  已暂停')
@@ -596,6 +640,8 @@ class Desk:
         configs=[]
         folders=[]
         discover=self.discover.get()
+        chats=[tuple(r) for r in self.store.db.execute('SELECT id,name,cat FROM chats')]
+        allow_pics=self.pics.get()
         model=self.store.pref('model') if self.store.pref('filter')=='1' else ''
         for c in self.store.db.execute("SELECT * FROM chats WHERE cat!='不监控'"):
             if c['config']: configs.append((c['id'],json.loads(c['config']),c['cat']==CATS[0] and self.pics.get()))
@@ -620,15 +666,22 @@ class Desk:
                     except OSError: warnings+=1
             finally: db.db.close()
             result=None
-            candidate=''
+            names=[]
+            title=''
             msg='目录扫描完成'
-            if configs and gen==self.generation:
+            if (configs or discover) and gen==self.generation:
                 try:
                     frame=vision.grab()
-                    result=vision.analyze(frame,configs)
-                    if not result and discover:
-                        boxes={tuple(c['head']) for _,c,_ in configs if c['size']==[frame.shape[1],frame.shape[0]]}
-                        if len(boxes)==1: candidate=vision.title(frame,next(iter(boxes)))
+                    if discover:
+                        names,title,box=autochat.scan(frame)
+                        target=autochat.resolve(names,title,chats)
+                        msg=f'可见会话 {len(names)} 个 · 当前聊天未匹配或已忽略'
+                        if target and box and gen==self.generation:
+                            result=vision.messages(frame,target[0],box,allow_pics and target[1]==CATS[0])
+                        elif target: msg='已匹配标题，未定位输入区边界，跳过正文'
+                    else:
+                        result=vision.analyze(frame,configs)
+                        msg='尺寸或标题未匹配，已跳过'
                     if result and model:
                         i,text,pics=result
                         result=(i,text,[])
@@ -641,18 +694,15 @@ class Desk:
                                     ai_failed=True
                                     break
                             if self.reviewed[key]: result[2].append(pic)
-                    msg='尺寸或标题未匹配，已跳过'
                 except Exception as e: msg=str(e) if isinstance(e,RuntimeError) else type(e).__name__
-            return result,copied,warnings,msg,candidate,ai_failed
+            return result,copied,warnings,msg,names,title,ai_failed
         def finish(data):
-            result,copied,warnings,msg,candidate,ai_failed=data
+            result,copied,warnings,msg,names,title,ai_failed=data
             if gen!=self.generation: return
-            if candidate and candidate==self.candidate and len(candidate)<=65:
-                if not any(vision.normalize(r[0])==candidate for r in self.store.db.execute('SELECT name FROM chats')):
-                    self.store.add(candidate)
-                    self.refresh()
-                    msg='发现新会话，已按默认分类登记，待手动绑定'
-            self.candidate=candidate
+            added=autochat.sync(self.store,names,title)
+            if added:
+                self.refresh()
+                msg=f'新增或补全 {added} 个会话 · 下一轮自动匹配'
             if self.generation==gen and result:
                 i,text,pics=result
                 count=self.store.ingest(i,text,'窗口 OCR')
@@ -687,6 +737,7 @@ def frame_stats():
     return f'有效帧 {w} × {h} · 标准差 {frame.std():.2f}'
 
 def selftest():
+    from sample_ui import synthetic
     import numpy as np
     from PIL import Image, ImageDraw, ImageFont
     from windows_capture import WindowsCapture
@@ -715,8 +766,11 @@ def selftest():
             if not result or '修改' not in result[1]: raise RuntimeError('中文 OCR 自检失败')
             conf['token']='其他群'
             assert not vision.analyze(arr,[(1,conf,True)])
+            names,active,area=autochat.scan(synthetic('模拟项目','修改方案',True))
+            assert names==['模拟项目','模拟忽略','其他会话'] and active=='模拟项目'
+            assert area and area[3]<496
         finally: db.db.close()
-    return '自检通过 · 中文 OCR / 标题校验 / 分类 / 去重 / 忽略 / 归档 / 文档'
+    return '自检通过 · 自动识别会话 / 中文 OCR / 标题校验 / 分类 / 去重 / 忽略 / 归档 / 文档'
 
 def main():
     ctypes.windll.user32.SetProcessDPIAware()
@@ -744,6 +798,7 @@ def main():
     if not (home/'local.db').exists() and (legacy/'local.db').is_file():
         home=legacy
     desk=Desk(root,home)
+    root.after(600,lambda:desk.scan_list(startup=True))
     root.mainloop()
 
 if __name__=='__main__': main()
