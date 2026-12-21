@@ -17,6 +17,7 @@ import autochat
 import history_capture as history
 from window_lease import Lease
 import localai
+from categories import PROJECTS, matches as matches_category
 
 
 class Desk:
@@ -57,7 +58,7 @@ class Desk:
         QMessageBox.information(self.root,'DistillWechat · 使用说明',
             '① 启动时自动识别微信可见会话。点击左侧分类即可修改。不监控会话不会整理正文。\n\n'
             '② 粘贴文字或导入 TXT。支持“2026-12-20 15:20 小林：明天开会”。双击记录可修正。\n\n'
-            '③ 开始监控后自动匹配当前标题和消息区，微信主窗口会被锁定并调整尺寸，自动切换可能标为已读。「查看微信」只读查看，暂停即可恢复操作。\n\n'
+            '③ 开始监控后自动匹配当前标题和消息区，微信主窗口会被锁定并调整尺寸，自动切换可能标为已读。「解锁微信」可自行操作并继续采集可见消息，点「恢复接管」重新开启自动切换。\n\n'
             '④ 图片快照可在「图片与附件」中双击查看并另存。动图仅捕获静帧，已下载原件可单独导入。\n\n'
             '⑤ 整理文档为自动生成的 Markdown，手工编辑前请另存。打印预览在浏览器打开，可打印成 PDF。\n\n'
             '⑥ 本地 AI 需另配 Ollama 模型。离线要点和 OCR 无需该服务。退出软件会停止监控。')
@@ -104,7 +105,7 @@ class Desk:
         QMessageBox.critical(self.root,'未完成',str(e)[:300])
 
     def matches_filters(self,c):
-        return ((not self.cat_filter.currentIndex() or c['cat']==self.cat_filter.currentText())
+        return ((not self.cat_filter.currentIndex() or matches_category(c['cat'],self.cat_filter.currentText()))
                 and (not self.domain_filter.currentIndex() or c['domain']==self.domain_filter.currentText()))
 
     def refresh(self):
@@ -134,7 +135,7 @@ class Desk:
         self.ai_text.clear()
         if c and c['cat']!=CATS[-1]:
             from digest_report import key_points,line
-            points=key_points(self.store.rows(self.current),c['cat']==CATS[0])
+            points=key_points(self.store.rows(self.current),c['cat'] in PROJECTS)
             text=self.store.pref('summary'+str(self.current)) or '尚未生成模型摘要'
             if points: text+='\n\n离线要点（原文摘录）\n\n'+'\n\n'.join(line(r) for r in points)
             self.ai_text.setPlainText(text)
@@ -192,7 +193,7 @@ class Desk:
     def need(self,project=False):
         c=self.store.chat(self.current)
         if not c or c['cat']==CATS[-1]: raise ValueError('请先选择允许监控的会话')
-        if project and c['cat']!=CATS[0]: raise ValueError('请先选择项目群')
+        if project and c['cat'] not in PROJECTS: raise ValueError('请先选择项目群')
         return self.current
 
     def add(self):
@@ -283,7 +284,7 @@ class Desk:
             layout.addWidget(field)
             fields.append(field)
         label(layout,'事项分类（保存后以人工标记为准）')
-        tags=['修改','进度','风险','约定','催办','待办','记录']
+        tags=['通知','修改','进度','风险','约定','催办','待办','记录']
         if r['tags'] not in tags: tags.append(r['tags'])
         tag=combo(layout,tags,r['tags'])
         def save():
@@ -339,7 +340,7 @@ class Desk:
     def attach(self):
         i=self.need()
         types=[('图片与表情','*.gif *.png *.jpg *.jpeg *.webp *.bmp')]
-        if self.store.chat(i)['cat']==CATS[0]: types.insert(0,('全部文件','*.*'))
+        if self.store.chat(i)['cat'] in PROJECTS: types.insert(0,('全部文件','*.*'))
         paths=QFileDialog.getOpenFileNames(self.root,'归档','',';;'.join(f'{k} ({v})' for k,v in types))[0]
         if paths: self.copy_files(i,paths,'手动原件')
 
@@ -515,6 +516,32 @@ class Desk:
             else: self.error(err)
         else: callback(result)
 
+    def control_state(self):
+        self.view_wx.setEnabled(bool(self.lease))
+        self.unlock.setEnabled(self.running)
+        self.unlock.setText('恢复接管' if self.running and not self.lease else '解锁微信')
+        self.toggle.setText('暂停监控' if self.running else '开始监控')
+        self.state.setText('●  已暂停' if not self.running else
+                           '●  微信只读 · 监控中' if self.lease else '●  已解锁 · 可见消息监控')
+
+    def toggle_control(self):
+        if not self.running: return
+        self.generation+=1
+        self.requested=None
+        self.incoming=autochat.NewMessages()
+        self.latest_notice=None
+        self.visited.clear()
+        if self.lease:
+            lease,self.lease=self.lease,None
+            try: lease.close()
+            finally: self.control_state()
+            self.status('微信已解锁，可自行操作。继续采集可见消息，已停止自动切换和滚动。')
+        else:
+            self.lease=self.lease_factory()
+            self.control_state()
+            self.status('已恢复接管，自动切换会话可能标为已读')
+        self.next=0
+
     def switch(self):
         if not self.running and not self.discover.isChecked() and not self.store.db.execute("SELECT 1 FROM chats WHERE cat!='不监控' AND (config!='' OR folder!='')").fetchone():
             self.tabs.setCurrentIndex(3)
@@ -537,9 +564,7 @@ class Desk:
             self.requested=None
             self.unread.clear()
             self.refresh()
-        self.view_wx.setEnabled(bool(self.lease))
-        self.toggle.setText('暂停监控' if self.running else '开始监控')
-        self.state.setText('●  微信只读 · 监控中' if self.running else '●  已暂停')
+        self.control_state()
         self.next=0
         self.status('监控已启动' if self.running else '监控已暂停，已启动的文件复制可能继续完成')
 
@@ -549,6 +574,9 @@ class Desk:
         self.status('已开启额外历史补采' if self.patrol.isChecked() else '仅自动处理新消息')
 
     def request_history(self):
+        if self.running and not self.lease:
+            self.status('微信已解锁。请先恢复接管再补采历史。')
+            return
         i=self.need()
         if not confirm('补采所选聊天','可能将微信带到前台。将在微信中打开所选会话并向上翻页，可能改变已读状态。请暂时不要操作键鼠。继续？'):
             return
@@ -576,6 +604,7 @@ class Desk:
         return kept,failed
 
     def backfill(self,i,automatic,newest=False):
+        if self.running and not self.lease: return
         chat=self.store.chat(i)
         if not chat or chat['cat']==CATS[-1]: return
         name=chat['name']
@@ -584,7 +613,7 @@ class Desk:
         session=self.capture
         lease=self.lease
         media={} if self.pics.isChecked() else None
-        model=self.store.pref('model') if chat['cat']==CATS[0] and self.store.pref('filter')=='1' else ''
+        model=self.store.pref('model') if chat['cat'] in PROJECTS and self.store.pref('filter')=='1' else ''
         self.visited.add(i)
         def update(text):
             self.history_progress.put((gen,text))
@@ -639,7 +668,7 @@ class Desk:
         model=self.store.pref('model') if self.store.pref('filter')=='1' else ''
         for c in self.store.db.execute("SELECT * FROM chats WHERE cat!='不监控'"):
             if c['config']: configs.append((c['id'],json.loads(c['config']),allow_pics))
-            if c['folder'] and c['cat']==CATS[0]: folders.append((c['id'],c['folder']))
+            if c['folder'] and c['cat'] in PROJECTS: folders.append((c['id'],c['folder']))
         home=self.store.home
         def run():
             copied=set()
@@ -681,7 +710,7 @@ class Desk:
                     else:
                         result=vision.analyze(frame,configs)
                         msg='尺寸或标题未匹配，已跳过'
-                    if result and model and any(cid==result[0] and cat==CATS[0] for cid,_,cat in chats):
+                    if result and model and any(cid==result[0] and cat in PROJECTS for cid,_,cat in chats):
                         i,text,pics=result
                         pics,ai_failed=self.review_clips(pics,model,gen)
                         result=(i,text,pics)
@@ -709,7 +738,7 @@ class Desk:
                     copied.add(i)
             if self.generation==gen and result:
                 i,text,pics=result
-                count,n=self.store.store_capture(i,text,pics,bool(model and self.store.chat(i)['cat']==CATS[0]))
+                count,n=self.store.store_capture(i,text,pics,bool(model and self.store.chat(i)['cat'] in PROJECTS))
                 if n or count: copied.add(i)
                 total=len(text) if isinstance(text,list) else len(text.splitlines())
                 where='已选会话' if i==self.current else '其他会话'
@@ -746,7 +775,7 @@ class Desk:
 DEMO=[
     ('示例 · 展厅设计',CATS[0],'2026-12-20 09:30 小陈：请把入口标牌改成深绿色\n2026-12-20 11:40 李工：施工图已完成 80%\n2026-12-20 14:00 王工：材料延期，明天确认到货'),
     ('示例 · 小林',CATS[2],'2026-12-20 15:20 小林：明天下午3点开会讨论预算\n2026-12-20 16:40 小林：请在周五18:00前发我报价单'),
-    ('示例 · 读书群',CATS[3],'')]
+    ('示例 · 读书群',CATS[-1],'')]
 
 def frame_stats(session=None):
     frame=vision.grab(session)
@@ -768,7 +797,7 @@ def selftest():
                 n=db.ingest(i,text)
                 assert n==len(text.splitlines())
                 assert not db.ingest(i,text)
-                if cat==CATS[0]:
+                if cat in PROJECTS:
                     assert db.archive(i,'测试.txt',data=b'abc')
                     assert not db.archive(i,'测试.txt',data=b'abc')
                     assert '修改' in db.report(i).read_text(encoding='utf-8-sig')

@@ -5,7 +5,7 @@ from urllib.parse import quote
 from digest_report import key_points, line, html_report
 from chat_media import marker_key
 
-CATS = ('项目群','普通私聊','重要私聊','不监控')
+from categories import CATS, PROJECTS, NOTICE, COMPANY, report_title
 DOMAINS = ('未划分','个人','公司')
 EXT = set('.png .jpg .jpeg .webp .bmp .pdf .doc .docx .xls .xlsx .ppt .pptx .zip .7z .txt .md .csv .dwg .psd .mp4'.split())
 IMAGE_TYPES={'.png','.jpg','.jpeg','.webp','.bmp','.gif'}
@@ -19,7 +19,8 @@ def classify(body, cat):
     chinese = re.search(r'(?:今天|明天|后天|今晚|明早|明晚|下周[一二三四五六日天]|周[一二三四五六日天])?(?:上午|下午|晚上|中午|早上)?[零一二两三四五六七八九十]{1,3}点(?:半|一刻|三刻|[零一二三四五六七八九十]+分)?',body)
     if chinese and (not when or chinese.start()<=when.start()): when=chinese
     tags = []
-    if cat == CATS[0]:
+    if cat==NOTICE and re.search('通知|公告|通告|全体|放假|调休|培训|安排|周知|请知悉|请查收',body): tags.append('通知')
+    if cat in PROJECTS:
         if re.search('修改|改成|改为|调整|变更|替换|优化|重做|增加|删除|改一下|需求|返工|换成|改下',body): tags.append('修改')
         if re.search('进度|已完成|完成了|上线|交付|联调|通过|已发|提交了|已更新|验收|%|％',body): tags.append('进度')
         if re.search('延期|风险|阻塞|卡在|失败|故障|问题|未完成|缺陷',body): tags.append('风险')
@@ -99,9 +100,11 @@ class Store:
     def add(self,name,cat=None):
         name=name.strip()
         if not name: raise ValueError('会话名不能为空')
+        cat=cat or self.pref('default',CATS[1])
+        domain='公司' if cat in COMPANY else self.pref('default_domain',DOMAINS[0])
         with self.db:
             self.db.execute('INSERT OR IGNORE INTO chats(name,cat,domain) VALUES(?,?,?)',
-                            (name,cat or self.pref('default',CATS[1]),self.pref('default_domain',DOMAINS[0])))
+                            (name,cat,domain))
         return self.db.execute('SELECT id FROM chats WHERE name=?',(name,)).fetchone()[0]
     def set_domain(self,i,value):
         if value not in DOMAINS: raise ValueError('无效归属')
@@ -110,7 +113,7 @@ class Store:
         self.report(i)
     def category(self,i,cat):
         with self.db:
-            self.db.execute("UPDATE chats SET cat=?, folder=CASE WHEN ?='项目群' THEN folder ELSE '' END WHERE id=?",(cat,cat,i))
+            self.db.execute("UPDATE chats SET cat=?, domain=CASE WHEN ? THEN '公司' ELSE domain END, folder=CASE WHEN ? THEN folder ELSE '' END WHERE id=?",(cat,cat in COMPANY,cat in PROJECTS,i))
             if cat!=CATS[-1]:
                 for row in self.rows(i):
                     if row['source']=='人工核对': continue
@@ -224,7 +227,7 @@ class Store:
         cat=self.chat(i)['cat']
         if cat==CATS[-1]: return 0
         p=Path(file)
-        if cat!=CATS[0] and (p.suffix.lower() not in IMAGE_TYPES or source=='专用目录'): return 0
+        if cat not in PROJECTS and (p.suffix.lower() not in IMAGE_TYPES or source=='专用目录'): return 0
         if p.suffix.lower() not in EXT: return 0
         if data is None:
             with p.open('rb') as f: key=hashlib.file_digest(f,'sha256').hexdigest()
@@ -265,14 +268,14 @@ class Store:
         c=self.chat(i)
         if c['cat']==CATS[-1]: return
         rows=self.rows(i)
-        out=['# '+c['name']+' · '+('项目修改记录' if c['cat']==CATS[0] else '约定与催办'),'',now()+' 更新 · 规则提取，时间与发言人请核对','']
+        out=['# '+c['name']+' · '+report_title(c['cat']),'',now()+' 更新 · 规则提取，时间与发言人请核对','']
         summary=self.pref('summary'+str(i))
-        if c['domain']=='公司' and c['cat']=='项目群':
+        if c['domain']=='公司' and c['cat'] in PROJECTS:
             from period_report import change_log
             out+=['## 修改意见线索与上下文（自动收集，待核对）','']
             out.extend('    '+s for s in change_log(rows))
             out.append('')
-        points=key_points(rows,c['cat']==CATS[0])
+        points=key_points(rows,c['cat'] in PROJECTS)
         if points:
             out+=['## 近期要点（最近 240 条中摘录）','']
             out.extend('- '+line(r).replace('<','&lt;').replace('](','] (') for r in points)
@@ -281,7 +284,7 @@ class Store:
             out+=['## AI 摘要草稿（按生成时的最近 60 条，请核对）','']
             out.extend('    '+line for line in summary.splitlines())
             out.append('')
-        for tag in ['修改','进度','风险','约定','催办','待办','记录']:
+        for tag in ['通知','修改','进度','风险','约定','催办','待办','记录']:
             subset=[r for r in rows if tag in r['tags']]
             if subset:
                 out+=['## '+tag,'']

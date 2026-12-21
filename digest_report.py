@@ -1,5 +1,6 @@
 """Offline extractive digest and printable local reports."""
 import re
+from categories import PROJECTS, report_title
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
@@ -10,7 +11,7 @@ def keywords(text):
 
 def key_points(rows,project):
     """Rank recent evidence, prioritizing open actions and reducing near duplicates."""
-    areas=['风险','修改','进度','催办','约定','待办'] if project else ['约定','催办','待办','风险','修改','进度']
+    areas=['风险','修改','进度','催办','约定','待办'] if project else ['通知','约定','催办','待办','风险','修改','进度']
     picked=[]
     counts={}
     pool=[]
@@ -40,8 +41,8 @@ def line(r):
     return ' · '.join(str(x) for x in ('#'+str(r['id']),r['tags'],r['author'],r['due'],body) if x)
 
 def html_report(chat,rows,files,summary,stamp):
-    project=chat['cat']=='项目群'
-    title=escape(chat['name'])+' · '+('项目修改记录' if project else '约定与催办')
+    project=chat['cat'] in PROJECTS
+    title=escape(chat['name'])+' · '+report_title(chat['cat'])
     out=['''<!doctype html><html lang="zh-CN"><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'">
     <title>'''+title+'''</title><style>

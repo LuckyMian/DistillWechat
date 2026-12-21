@@ -1,4 +1,5 @@
 """Optional inference against an explicitly configured loopback service only."""
+from categories import PROJECTS, NOTICE
 import base64, http.client, json, re
 
 def ask(model,question,picture=None,*,schema=None):
@@ -25,7 +26,8 @@ def ask(model,question,picture=None,*,schema=None):
 
 def summarize(model,cat,rows):
     data=[dict(id=r['id'],time=r['stamp'],source=r['source'],person=r['author'],text=r['body'][:800]) for r in rows[-60:]]
-    task='提炼修改前后、责任人、进度、风险及下一步' if cat=='项目群' else '提炼与谁的约定、催办者、要交付什么、原文中的时间和未决事项'
+    task='提炼修改前后、责任人、进度、风险及下一步' if cat in PROJECTS else '提炼与谁的约定、催办者、要交付什么、原文中的时间和未决事项'
+    if cat==NOTICE: task='按事项整理公司通知、适用对象、时间地点、需执行动作、截止日期与后续更正'
     return ask(model,task+'。合并重复事项，区分已完成、取消和待确认。每条附记录编号。采集时间不能视为发送时间，未知发言人写待核对。以下为资料：'+json.dumps(data,ensure_ascii=False))
 
 def relevant(model,data):

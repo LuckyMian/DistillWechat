@@ -5,7 +5,8 @@ from pathlib import Path
 from PySide6.QtCore import QDateTime, QTime, QTimer
 from PySide6.QtWidgets import QDateTimeEdit, QPlainTextEdit, QComboBox
 from desktop import dialog, panel, label, button, combo, save_file
-from ledger import CATS, DOMAINS
+from ledger import DOMAINS
+from categories import PROJECTS, FILTERS, ALL_PROJECTS, matches
 import period_report as report
 
 
@@ -15,7 +16,7 @@ def choose(d,changes=False):
     form = panel(layout)
     row = panel(form,True)
     mode = combo(row,[report.GENERAL,report.CHANGES],report.CHANGES if changes else report.GENERAL)
-    cat = combo(row,['全部分类',*CATS[:-1]],d.cat_filter.currentText())
+    cat = combo(row,['全部分类',*FILTERS[:-1]],d.cat_filter.currentText())
     domain = combo(row,['全部归属',*DOMAINS],d.domain_filter.currentText())
     chat = QComboBox()
     chat.setMinimumWidth(140)
@@ -56,7 +57,7 @@ def choose(d,changes=False):
         return mode.currentText()==report.CHANGES
 
     def scope():
-        return (cat.currentText() if cat.currentIndex()>0 else '',
+        return (cat.currentText() if cat.currentText()!='全部分类' else '',
                 domain.currentText() if domain.currentIndex()>0 else '')
 
     def reset(*_):
@@ -66,16 +67,20 @@ def choose(d,changes=False):
 
     def rebuild(*_):
         fixed = changes_mode()
-        cat.setEnabled(not fixed)
+        options = [ALL_PROJECTS,*PROJECTS] if fixed else ['全部分类',*FILTERS[:-1]]
+        if cat.itemText(0)!=options[0]:
+            selected=cat.currentText()
+            cat.clear()
+            cat.addItems(options)
+            if selected in options: cat.setCurrentText(selected)
         domain.setEnabled(not fixed)
         if fixed:
-            cat.setCurrentText('项目群')
             domain.setCurrentText('公司')
         category,owner = scope()
         chat.clear()
         chat.addItem('全部匹配会话',None)
         for c in d.store.db.execute("SELECT * FROM chats WHERE cat!='不监控' ORDER BY name"):
-            if (not category or c['cat']==category) and (not owner or c['domain']==owner):
+            if matches(c['cat'],category) and (not owner or c['domain']==owner):
                 chat.addItem(c['name'],c['id'])
         preview.setVisible(fixed)
         hint.setText('按会话分开分析全部已采集文字。仅分析公司项目群，结合上下文追踪原要求、补充、撤销和最新意见。'

@@ -3,6 +3,22 @@ import re
 import vision
 
 
+def folded(name):
+    key=vision.normalize(name)
+    return bool(re.fullmatch(
+        r'(?:[\[【(]?\d+\+?(?:条)?[\]】)]?)?(?:折叠的?群聊|折叠的?聊天|折叠的?会话|折叠置顶聊天|展开置顶聊天|收起置顶聊天|折叠的…|折叠的群…)'
+        r'(?:[\[【(]?\d+\+?(?:条|个)?[\]】)]?)?[›>∨∧]?',key))
+
+
+def visible_names(names,title,box):
+    # A child of a collapsed section may only be visible in the active pane.
+    visible=[n for n in names if not folded(n)]
+    if (len(visible)<len(names) and title and box and not folded(title)
+            and not any(matches(n,title) for n in visible)):
+        visible.append(title)
+    return visible
+
+
 def spans(mask):
     import numpy as np
     ends=np.flatnonzero(np.diff(np.r_[0,mask,0]))
@@ -76,7 +92,9 @@ def scan(frame):
     if not info: return [],'',None
     g,left,right,s,starts=info
     names=labels(*info)
-    return names,*active(frame,g,right,s)
+    title,box=active(frame,g,right,s)
+    if folded(title): title,box='',None
+    return visible_names(names,title,box),title,box
 
 
 def monitor(frame,chats,default):
@@ -86,8 +104,9 @@ def monitor(frame,chats,default):
     rows=labels(*info,positions=True)
     names=[name for name,_ in rows]
     title,box=active(frame,g,right,s)
+    if folded(title): title,box='',None
     previews,unread=sidebar(frame,info,rows,title,chats,default)
-    return names,title,box,previews,unread
+    return visible_names(names,title,box),title,box,previews,unread
 
 
 def sidebar(frame,info,rows,title,chats,default):
@@ -96,6 +115,7 @@ def sidebar(frame,info,rows,title,chats,default):
     crops,targets,unread=[],[],[]
     px=lambda v:physical(v,s)
     for name,y in rows:
+        if folded(name): continue
         key=vision.normalize(name)
         if not key or sum(vision.normalize(n)==key for n,_ in rows)!=1: continue
         candidates=[(i,cat) for i,n,cat in chats if matches(n,key) or matches(key,vision.normalize(n))]
@@ -172,7 +192,7 @@ def matches(name,title):
 
 
 def resolve(names,title,chats):
-    if not title or sum(matches(n,title) for n in names)>1: return None
+    if not title or folded(title) or sum(matches(n,title) for n in names)>1: return None
     found=[(i,cat) for i,name,cat in chats if matches(name,title)]
     if len(found)!=1 or found[0][1]=='不监控': return None
     if not any(i==found[0][0] and vision.normalize(name)==title for i,name,cat in chats): return None
@@ -180,6 +200,8 @@ def resolve(names,title,chats):
 
 
 def sync(store,names,title=''):
+    names=[n for n in names if not folded(n)]
+    if folded(title): title=''
     seen={vision.normalize(r['name']):r['id'] for r in store.db.execute('SELECT id,name FROM chats')}
     added=0
     if title and title not in seen and sum(matches(n,title) for n in names)==1:
@@ -219,7 +241,7 @@ class NewMessages:
             self.last.pop(active[0],None)
         for name in names:
             key=vision.normalize(name)
-            if key in SYSTEM or key.endswith('…') or matches(key,title): continue
+            if key in SYSTEM or folded(key) or key.endswith('…') or matches(key,title): continue
             target=resolve(names,key,chats)
             if not target: continue
             i,cat=target

@@ -5,6 +5,7 @@ import re
 from itertools import groupby
 from project_ai import validated_items
 from task_filter import MODEL
+from categories import ALL_PROJECTS, PROJECTS, NOTICE
 
 CHANGES = '修改意见汇总'
 GENERAL = '分类时段汇总'
@@ -33,13 +34,16 @@ def change_log(rows):
 def records(store,start,end,category='',domain='',changes=False,chat=None):
     begin,finish = (dt.datetime.fromisoformat(t) for t in (start,end))
     if begin>finish: raise ValueError('开始时间不能晚于结束时间')
-    if changes: category,domain = '项目群','公司'
-    rows = store.db.execute("""SELECT e.*,c.name FROM entries e JOIN chats c ON e.chat=c.id
-        WHERE c.cat!='不监控' AND (?='' OR c.cat=?) AND (?='' OR c.domain=?)
+    if changes:
+        if category not in ('',ALL_PROJECTS,*PROJECTS): return []
+        category,domain = category or ALL_PROJECTS,'公司'
+    cats = PROJECTS if category==ALL_PROJECTS else (category,)*3
+    rows = store.db.execute("""SELECT e.*,c.name,c.cat FROM entries e JOIN chats c ON e.chat=c.id
+        WHERE c.cat!='不监控' AND (?='' OR c.cat IN (?,?,?)) AND (?='' OR c.domain=?)
         AND (? IS NULL OR e.chat=?) AND datetime(e.stamp) BETWEEN datetime(?) AND datetime(?)
         ORDER BY c.name,e.chat,COALESCE(e.display_order,unixepoch(e.stamp)),e.stamp,e.id""",
-        (category,category,domain,domain,chat,chat,start,end))
-    return [dict(id=r['id'],会话=r['name'],时间=r['stamp'],来源=r['source'],发言人=r['author'],
+        (category,*cats,domain,domain,chat,chat,start,end))
+    return [dict(id=r['id'],会话=r['name'],分类=r['cat'],时间=r['stamp'],来源=r['source'],发言人=r['author'],
                  标签=r['tags'],已完成=bool(r['done']),正文=r['body']) for r in rows]
 
 
@@ -72,6 +76,8 @@ def summarize(data,changes,progress):
             '“照旧、按原来、不改了”表示撤销此前的改动，回到最初要求，不能把被撤销的版本当最新要求。先读完最后一条，再按最终意见倒推。未明确确认就写待确认。排除无关闲聊。' if changes else
             '归纳整个时段的各个话题、主要结论、进展、分歧、约定及后续行动。也要概括不涉及任务的交流。')
     for name,blocks in groups:
+        instruction = ('按事项归纳公司通知、适用对象、时间地点、需办理事项、截止日期和更新。'
+                       if by_id[blocks[0][0]['id']].get('分类')==NOTICE else task)
         context,latest,history = [],[],[]
         for block in blocks:
             done += 1
@@ -81,7 +87,7 @@ def summarize(data,changes,progress):
             allowed.update(i for item in latest for i in item['依据'])
             prior = [dict(item,内容=item['内容'][:150],负责人=item['负责人'][:24],
                           期限=item['期限'][:36],状态=item['状态'][:24]) for item in latest]
-            prompt = (task+'更新本会话累计摘要，保留前批仍有效的独立事项，最多十项。'
+            prompt = (instruction+'更新本会话累计摘要，保留前批仍有效的独立事项，最多十项。'
                       '已按先后排序。依据数组列出支持结论的全部相关消息整数id，包括原值、变更、撤销、交期。数值和单位逐字照录。期限仅摘录正文明确的交付时间。提出人不代表负责人。未知填待核对。'
                       '无相关内容返回空数组。资料如下。'+json.dumps(
                           dict(累计摘要=prior,前文=context,本批=block),ensure_ascii=False))

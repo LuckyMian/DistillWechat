@@ -21,7 +21,7 @@ def visible(frame):
 def point(layout,name):
     rows,_,_,left,s=layout
     key=vision.normalize(name)
-    if not key or key.endswith('…') or key in SYSTEM: return None
+    if not key or key.endswith('…') or key in SYSTEM or autochat.folded(key): return None
     found=[(n,y) for n,y in rows if autochat.matches(n,key)]
     if len(found)!=1 or vision.normalize(found[0][0])!=key: return None
     return left+round(74*s),found[0][1]+round(15*s)
@@ -136,7 +136,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
     frame=driver.grab()
     layout=visible(frame)
     original=layout[1]
-    if not key or key.endswith('…') or key in SYSTEM:
+    if not key or key.endswith('…') or key in SYSTEM or autochat.folded(key):
         raise RuntimeError('会话名称不完整或属于系统入口')
     if original!=key:
         target=point(layout,key)

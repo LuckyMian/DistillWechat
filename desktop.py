@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 from qt_material import apply_stylesheet
 from ledger import CATS, DOMAINS
+from categories import FILTERS
 
 STYLE = """
 QWidget {font: 14px "Microsoft YaHei UI"; color:#e2e8f1; letter-spacing:0px}
@@ -117,7 +118,7 @@ def save_file(initialfile, defaultextension, parent=None):
 
 class Badge(QStyledItemDelegate):
     colors = {'不监控':'#9eaebf','重要私聊':'#ffbf77','项目群':'#b5baff',
-              '风险':'#ff938b','催办':'#ffbf77','普通私聊':'#a2b7cf'}
+              '内部项目群':'#b5baff','外部项目群':'#f0b9f2','公司通知群':'#74caf6','风险':'#ff938b','催办':'#ffbf77','普通私聊':'#a2b7cf'}
 
     def paint(self, painter, option, index):
         text = index.data()
@@ -266,6 +267,9 @@ def build_ui(d):
     d.state = label(bar,'●  已暂停','status')
     d.view_wx = button(bar,'查看微信',lambda:d.lease and d.lease.show())
     d.view_wx.setEnabled(False)
+    d.unlock = button(bar,'解锁微信',d.toggle_control)
+    d.unlock.setEnabled(False)
+    d.unlock.setToolTip('解锁后仅采集可见消息。手动点击恢复接管，才会再次切换会话和滚动。')
     d.toggle = button(bar,'开始监控',d.switch,True)
 
     split = QSplitter()
@@ -288,9 +292,9 @@ def build_ui(d):
     d.search.setClearButtonEnabled(True)
     side.addWidget(d.search)
     filters = panel(side,True)
-    d.cat_filter = combo(filters,['全部分类',*CATS],'全部分类',lambda _:d.refresh())
+    d.cat_filter = combo(filters,['全部分类',*FILTERS],'全部分类',lambda _:d.refresh())
     d.domain_filter = combo(filters,['全部归属',*DOMAINS],'全部归属',lambda _:d.refresh())
-    d.list = Table(side,[('名称',160),('分类  ▾',86),('归属 ▾',70)],0)
+    d.list = Table(side,[('名称',160),('分类  ▾',104),('归属 ▾',70)],0)
     d.list.itemSelectionChanged.connect(d.select)
     d.list.itemClicked.connect(d.category_menu)
     d.search.textChanged.connect(d.refresh)
@@ -371,7 +375,7 @@ def build_ui(d):
 
     d.assets.itemDoubleClicked.connect(d.view_asset)
     label(capture,'自动识别微信会话','heading')
-    label(capture,'监控时固定微信窗口并禁止手动操作，可点击「查看微信」只读查看。\n自动切换会话可能标为已读。暂停监控可恢复窗口和操作。')
+    label(capture,'接管时自动切换可能标为已读。点「解锁微信」可自己操作，仍采集当前可见消息。\n手动点「恢复接管」可重新开启自动切换和补采。暂停监控将停止采集。')
     d.discover = check(capture,'启动时自动识别，监控时自动添加新会话（关闭后仅使用手动框选）',
                        d.store.pref('auto_list','1')=='1',d.discovery_setting)
     d.patrol = check(capture,'没有新消息时逐个补采可见会话（每个会话一次）',False,d.patrol_changed)

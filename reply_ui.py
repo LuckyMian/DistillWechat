@@ -40,8 +40,8 @@ class Composer:
         if self.pending or not self.current:
             return
         key, text = self.current, self.edit.text()
-        if not d.running:
-            d.status('请先开始监控，再发送微信回复')
+        if not d.running or not d.lease:
+            d.status('请先开始监控或恢复接管，再发送微信回复')
             return
         chats = [tuple(r) for r in d.store.db.execute('SELECT id,name,cat FROM chats')]
         try:
