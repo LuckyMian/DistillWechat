@@ -1,0 +1,7 @@
+windows-capture==2.0.1
+numpy==2.5.5
+pywin32==312
+opencv-python==5.1.0.95
+pyinstaller
+Pillow
+rapidocr_onnxruntime

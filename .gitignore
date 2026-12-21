@@ -1,0 +1,9 @@
+.conda/
+__pycache__/
+build/
+dist/
+*.spec
+*.log
+*.db
+*.db-*
+*.zip

@@ -1,0 +1,123 @@
+from pathlib import Path
+import unittest, tempfile, json
+from unittest.mock import patch
+from ledger import Store, CATS, classify
+import vision, localai
+
+class TestStore(unittest.TestCase):
+    def setUp(self):
+        folder=tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home=Path(folder.name)
+        self.s=Store(self.home)
+        self.addCleanup(self.s.db.close)
+
+    def test_default(self):
+        self.s.set('default',CATS[-1])
+        i=self.s.add('新会话')
+        self.assertEqual(self.s.ingest(i,'约见'),0)
+        self.assertFalse(self.s.archive(i,'a.jpg',data=b'abc'))
+        self.assertIsNone(self.s.report(i))
+        self.s.category(i,CATS[2])
+        self.assertEqual(self.s.add('新会话'),i)
+        self.assertEqual(self.s.chat(i)['cat'],CATS[2])
+        self.assertEqual(self.s.ingest(i,'小林：明天下午三点开会'),1)
+        self.assertEqual(self.s.rows(i)[0]['due'],'明天下午三点')
+        self.assertEqual(self.s.rows(i)[0]['author'],'小林')
+
+    def test_project(self):
+        i=self.s.add('施工',CATS[0])
+        messages='2026-01-01 09:30 林：请把灯改成白色\n2026-01-02 09:30 林：请把灯改成白色\n水电已完成80%\n材料延期'
+        self.assertEqual(self.s.ingest(i,messages),4)
+        self.assertEqual(self.s.ingest(i,messages),0)
+        self.assertIn('催办',self.s.rows(i)[0]['tags'])
+        for tag in ['修改','进度','风险']:
+            self.assertIn('## '+tag,self.s.report(i).read_text(encoding='utf-8-sig'))
+        f=self.home/'项目资料.pdf'
+        f.write_bytes(b'abc')
+        self.assertEqual(self.s.archive(i,f),1)
+        self.assertEqual(self.s.archive(i,f),0)
+        f.write_bytes(b'new')
+        self.assertEqual(self.s.archive(i,f),1)
+        self.assertEqual(len(self.s.files(i)),2)
+        self.assertEqual(f.read_bytes(),b'new')
+        self.assertIn('项目资料.pdf',self.s.report(i).read_text(encoding='utf-8-sig'))
+
+    def test_time(self):
+        for expected in ['周五18:00','明天下午3点','后天上午九点半','下周一','今晚','2026年12月22日15:00']:
+            self.assertEqual(classify('请在'+expected+'前发我',CATS[2])[1],expected)
+
+    def test_boundaries(self):
+        import numpy as np
+        frame=np.zeros((200,200,3),dtype='uint8')
+        cfg=dict(head=[0,0,100,50],body=[0,50,200,200],size=[200,200],token='项目')
+        with patch('vision.title',return_value='项目'),patch('vision.read',return_value=[('内容',.9)]) as spy:
+            self.assertIsNone(vision.analyze(frame,[(1,cfg,False),(2,cfg,False)]))
+            spy.assert_not_called()
+            self.assertEqual(vision.analyze(frame,[(1,cfg,False)]),(1,'内容',[]))
+            self.assertIsNone(vision.analyze(frame[:150],[(1,cfg,False)]))
+
+    def test_local_model(self):
+        with patch('localai.http.client.HTTPConnection') as http:
+            resp=http.return_value.getresponse.return_value
+            resp.status=200
+            resp.read.return_value=b'{"response":"KEEP"}'
+            self.assertTrue(localai.relevant('vision',b'png'))
+            http.assert_called_once_with('127.0.0.1',11434,timeout=90)
+            resp.read.return_value=b'{"response":"SKIP"}'
+            self.assertFalse(localai.relevant('vision',b'png'))
+            with self.assertRaises(ValueError): localai.ask('model-cloud','x')
+
+    def test_print_and_copy(self):
+        i=self.s.add('项目 <测试>',CATS[0])
+        self.s.ingest(i,'林工 2026/1/2 8:05\n请在周五18:00前发我\n<script>alert(0)</script>\n严工 2026/1/2 9:10\n已完成')
+        rows=self.s.rows(i)
+        self.assertEqual(rows[0]['stamp'],'2026-01-02 08:05:00')
+        self.assertEqual(rows[0]['due'],'周五18:00')
+        self.assertEqual(rows[2]['author'],'严工')
+        html=self.s.printable(i).read_text(encoding='utf8')
+        self.assertNotIn('<script>',html)
+        self.assertIn('近期要点',html)
+        self.assertIn('近期要点',self.s.report(i).read_text(encoding='utf-8-sig'))
+
+    def test_preview(self):
+        import numpy as np
+        img=np.full((400,550,3),235,dtype=np.uint8)
+        img[40:190,80:280]=np.random.default_rng(7).integers(0,255,(150,200,3),dtype=np.uint8)
+        pictures=list(vision.previews(img))
+        self.assertEqual(len(pictures),1)
+        self.assertTrue(pictures[0].startswith(b'\x89PNG'))
+        self.assertFalse(list(vision.previews(np.zeros_like(img))))
+
+    def test_delete_keeps_source(self):
+        i=self.s.add('测试',CATS[0])
+        p=self.home/'用户原件.txt'
+        p.write_text('test')
+        self.s.archive(i,p)
+        report=self.s.report(i)
+        manual=report.parent/'manual.txt'
+        manual.write_text('user')
+        self.s.forget(i)
+        self.assertFalse(report.exists())
+        self.assertTrue(manual.is_file())
+        self.assertTrue(p.is_file())
+        self.assertIsNone(self.s.chat(i))
+
+    def test_backup(self):
+        from app import Desk,tk
+        import zipfile
+        root=tk.Tk()
+        root.withdraw()
+        desk=Desk(root,self.home/'archive')
+        try:
+            desk.demo()
+            archive=self.home/'backup.zip'
+            with patch('app.fd.asksaveasfilename',return_value=str(archive)),patch('app.mb.askyesno',return_value=True):
+                desk.backup()
+            with zipfile.ZipFile(archive) as z:
+                self.assertIn('local.db',z.namelist())
+                self.assertTrue(any(n.endswith('整理.md') for n in z.namelist()))
+                self.assertIsNone(z.testzip())
+        finally:
+            desk.store.db.close()
+            root.destroy()
