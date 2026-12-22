@@ -80,6 +80,45 @@ class BoardInbox(unittest.TestCase):
         self.assertIn('今天下班前',items[0][0])
         self.assertEqual(items[2][0],'缺少假山模型')
 
+    def test_multi_message_teaching(self):
+        from app import Desk,QWidget,application
+        from teaching_ui import open_lessons
+        from desktop import Table
+        from PySide6.QtWidgets import QLineEdit,QPushButton
+        from PySide6.QtCore import Qt
+        qt=application()
+        root=QWidget()
+        desk=Desk(root,self.store.home)
+        try:
+            i=desk.store.add('多条教学',boards.INTERNAL)
+            desk.store.ingest(i,[('甲','入口标牌'),('乙','收到'),('甲','改成蓝色')],'窗口 OCR')
+            desk.current=i
+            desk.refresh()
+            win=open_lessons(desk.boards)
+            table=win.findChild(Table)
+            buttons={b.text():b for b in win.findChildren(QPushButton)}
+            buttons['全选'].click()
+            self.assertTrue(all(v.checkState(0)==Qt.Checked for v in table.rows.values()))
+            buttons['清空选择'].click()
+            for n in (2,0): table.topLevelItem(n).setCheckState(0,Qt.Checked)
+            next(f for f in win.findChildren(QLineEdit) if f.maxLength()==60).setText('入口标牌改成蓝色')
+            buttons['保存教学并更新清单'].click()
+            state=boards.settings(desk.store,i)
+            lesson,=state['lessons'].values()
+            self.assertEqual(list(lesson['sources'].values()),['入口标牌','改成蓝色'])
+            self.assertEqual(len(state['items']),1)
+            with patch('localai.ask',return_value='{"修改":[]}') as ask:
+                items,_=boards.run(boards.plan(desk.store,i,True))
+            self.assertEqual(items,state['items'])
+            self.assertEqual(ask.call_count,1)
+            buttons['移除教学和对应登记'].click()
+            self.assertFalse(boards.settings(desk.store,i)['items'])
+            win.close()
+        finally:
+            root.close()
+            desk.store.db.close()
+            root.deleteLater()
+
     def test_teaching_dialog(self):
         from app import Desk,QWidget,application
         from teaching_ui import open_lessons

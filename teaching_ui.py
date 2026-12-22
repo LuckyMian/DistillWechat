@@ -1,8 +1,8 @@
 """Review a conversation in order and teach a local project-specific example."""
 import queue
 import threading
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QComboBox,QLineEdit,QPlainTextEdit
+from PySide6.QtCore import QTimer,Qt,QSignalBlocker
+from PySide6.QtWidgets import QComboBox,QLineEdit,QPlainTextEdit,QAbstractItemView
 
 from chat_media import marker_key
 import context_knowledge as knowledge
@@ -86,9 +86,28 @@ def open_lessons(board):
     win,layout=dialog(d.root,'教千问 8B · '+chat['name'])
     win.resize(940,650)
     label(layout,'本群上下文知识库','heading')
-    label(layout,'选择原消息并说明如何理解。先登记需求，再把完成回复指向该需求。每张修改图可单独登记。')
+    bar=panel(layout,True)
+    label(bar,'勾选多条消息可合并为一条教学。未勾选时可用 Ctrl 或 Shift 多选。',stretch=1)
     rows={r['id']:r for r in boards.history(store,i,images=True)}
     table=Table(layout,[('时间',140),('发言人',110),('原消息',250),('已教类型',95),('清单内容',220)],2)
+    table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+    table.setColumnWidth(0,165)
+    count=label(bar,'')
+    def checked():
+        return [rid for rid,item in table.rows.items() if item.checkState(0)==Qt.Checked]
+    def selection():
+        ids=checked()
+        if ids: return ids
+        selected={item.data(0,Qt.UserRole) for item in table.selectedItems()}
+        return [rid for rid in rows if rid in selected]
+    def mark_all(on):
+        with QSignalBlocker(table):
+            table.clearSelection()
+            for item in table.rows.values():
+                item.setCheckState(0,Qt.Checked if on else Qt.Unchecked)
+        select()
+    button(bar,'全选',lambda:mark_all(True))
+    button(bar,'清空选择',lambda:mark_all(False))
     source=label(layout,'')
     source.setWordWrap(True)
     line=panel(layout,True)
@@ -110,12 +129,22 @@ def open_lessons(board):
         target.setVisible(kind.currentText()=='完成回复')
         answer.setVisible(kind.currentText() in ('需求','图片修改'))
     kind.currentTextChanged.connect(fields)
-    def select():
-        r=rows.get(table.selected_id())
-        if not r: return
+    last_selection=None
+    def select(*_):
+        nonlocal last_selection
+        ids=selection()
+        if ids==last_selection: return
+        last_selection=ids
+        count.setText(f'已选 {len(ids)} 条')
+        if not ids:
+            source.setText('请选择消息')
+            return
+        r=rows[ids[0]]
         lessons=boards.settings(store,i).get('lessons',{})
-        saved=lessons.get(str(r['id']),{})
-        source.setText('原消息  '+r['body'][:240])
+        owner=knowledge.source_index(lessons).get(str(ids[0]))
+        saved=lessons.get(owner,{})
+        summary='  /  '.join(f"{rows[k]['author']}：{rows[k]['body']}" for k in ids)
+        source.setText('原消息  '+summary[:200]+('…' if len(summary)>200 else ''))
         target.clear()
         target.addItem('请选择这条回复完成了哪项需求',None)
         for rid,other in rows.items():
@@ -124,30 +153,45 @@ def open_lessons(board):
             if l and l['kind'] in ('需求','图片修改'):
                 target.addItem(other['stamp'][:16]+'  '+l['answer'],str(rid))
         target.setCurrentIndex(max(0,target.findData(saved.get('target',''))))
-        kind.setCurrentText(saved.get('kind','图片修改' if marker_key(r['body']) else '需求'))
+        kind.setCurrentText(saved.get('kind','图片修改' if all(marker_key(rows[k]['body']) for k in ids) else '需求'))
         answer.setText(saved.get('answer',''))
         reason.setText(saved.get('reason',''))
         fields()
-    def reload(rid):
+    def reload(rid,ids=()):
+        nonlocal last_selection
+        last_selection=None
         lessons=boards.settings(store,i).get('lessons',{})
-        table.clear()
-        for key,r in rows.items():
-            saved=lessons.get(str(key),{})
-            table.append((r['stamp'][:16],r['author'],r['body'],saved.get('kind',''),saved.get('answer','')),key)
-        if rows: table.reveal(rid if rid in rows else next(reversed(rows)))
+        owners=knowledge.source_index(lessons)
+        with QSignalBlocker(table):
+            table.clear()
+            for key,r in rows.items():
+                saved=lessons.get(owners.get(str(key)),{})
+                title=saved.get('kind','')
+                n=len(saved.get('sources',{}))
+                if n>1: title+=f' ({n})'
+                item=table.append((r['stamp'][:16],r['author'],r['body'],title,saved.get('answer','')),key)
+                item.setCheckState(0,Qt.Checked if key in ids else Qt.Unchecked)
+            if rows: table.reveal(rid if rid in rows else next(reversed(rows)))
+        select()
         note.setText(f'已保存 {len(lessons)} 条教学。仅在本机、本群使用，保存时同步更新本地清单，不发送消息。')
     def save(remove=False):
-        rid=table.selected_id()
-        if rid not in rows: return
+        ids=selection()
+        if not ids:
+            note.setText('请先选择消息')
+            return
+        rid=ids[0]
+        batch=[rows[k] for k in ids]
         state=boards.settings(store,i)
         before=[it.copy() for it in state.get('items',[])]
         try:
             if remove:
-                if str(rid) not in state.get('lessons',{}): return
-                knowledge.teach(state,rows[rid],'忽略')
+                if str(rid) not in state.get('lessons',{}):
+                    note.setText('请选中该教学的全部原消息')
+                    return
+                knowledge.teach(state,rows[rid],'忽略',batch=batch)
                 state['lessons'].pop(str(rid))
             else:
-                knowledge.teach(state,rows[rid],kind.currentText(),answer.text(),reason.text(),target.currentData())
+                knowledge.teach(state,rows[rid],kind.currentText(),answer.text(),reason.text(),target.currentData(),batch=batch)
         except ValueError as exc:
             note.setText(str(exc))
             return
@@ -159,23 +203,30 @@ def open_lessons(board):
         board.outbox.pop(i,None)
         boards.save(store,i,state)
         board.refresh()
-        reload(rid)
+        reload(rid,ids if len(ids)>1 else ())
     def preview():
-        r=rows.get(table.selected_id())
+        current=table.currentItem()
+        r=rows.get(current.data(0,Qt.UserRole)) if current else None
         media=store.linked_media(i,r['body']) if r else None
         if media: d.preview_image(media,win)
         else: note.setText('请选中已归档的图片消息')
     def try_read():
-        rid=table.selected_id()
-        if rid not in rows: return
-        batch=list(rows.values())[:list(rows).index(rid)+1][-12:]
+        ids=selection()
+        if not ids: return
+        explicit=bool(checked()) or len(ids)>1
+        batch=[rows[k] for k in ids] if explicit else list(rows.values())[:list(rows).index(ids[0])+1][-12:]
         job=boards.plan(store,i,True)
         if not job: return
+        if explicit:
+            selected={str(k) for k in ids}
+            job['lessons']={k:l for k,l in job['lessons'].items()
+                            if set(l.get('sources',{k:l['text']}))<=selected}
         job['images']=boards.image_paths(store,i,batch)
         reply=queue.Queue()
         result,body=dialog(win,'本机千问 8B · 上下文试读')
         result.resize(670,460)
-        label(body,f'截至所选消息的 {len(batch)} 条正文 · 已教内容按你的标注处理，其他消息由本地模型判断。')
+        scope='仅试读已选' if explicit else '截至所选消息的最近'
+        label(body,f'{scope} {len(batch)} 条消息 · 已教内容按你的标注处理，其他消息由本地模型判断。')
         output=QPlainTextEdit()
         output.setReadOnly(True)
         output.setPlainText('正在读取标注和上下文…')
@@ -183,7 +234,9 @@ def open_lessons(board):
         label(body,'试读不修改清单，也不会发到群里。')
         def run():
             try:
-                items=knowledge.analyze([],batch,job,[])
+                items=[]
+                for n in range(0,len(batch),12):
+                    items=knowledge.analyze(items,batch[n:n+12],job,batch[max(0,n-3):n])
                 reply.put(revisions.render(items) or '未识别出可登记的需求。')
             except Exception as exc:
                 reply.put('试读失败 · '+str(exc)[:150])
@@ -197,6 +250,7 @@ def open_lessons(board):
         result.open()
         threading.Thread(target=run,daemon=True).start()
     table.itemSelectionChanged.connect(select)
+    table.itemChanged.connect(select)
     button(actions,'查看图片',preview)
     button(actions,'试读上下文',try_read)
     button(actions,'移除教学和对应登记',lambda:save(True))

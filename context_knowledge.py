@@ -32,17 +32,28 @@ def annotation(path):
         return ''
 
 
-def teach(state,row,kind,answer='',reason='',target=None):
+def source_index(lessons):
+    return {rid:key for key,l in lessons.items() for rid in l.get('sources',{key:l['text']})}
+
+
+def teach(state,row,kind,answer='',reason='',target=None,*,batch=None):
     """Link an explicit completion to its original requirement, never by proximity."""
     if kind not in KINDS: raise ValueError('未知教学类型')
     key=str(row['id'])
     lessons=state.setdefault('lessons',{})
+    batch=batch or [row]
+    sources={str(r['id']):r['body'] for r in batch}
+    owners=source_index(lessons)
+    if any(owners.get(rid,key)!=key for rid in sources):
+        raise ValueError('所选消息已有其他教学，请先移除原教学再合并')
     old=lessons.get(key)
+    if old and set(old.get('sources',{key:old['text']}))!=set(sources):
+        raise ValueError('所选范围与已有教学不同，请先移除原教学再合并')
     items=state.setdefault('items',[])
     answer=answer.strip()
     if kind in ('需求','图片修改'):
-        if kind=='图片修改' and not marker_key(row['body']):
-            raise ValueError('请选择一条图片消息')
+        if kind=='图片修改' and not any(marker_key(t) for t in sources.values()):
+            raise ValueError('请至少选择一条图片消息')
         if not 2<=len(answer)<=60 or revisions.PRIVATE.search(answer):
             raise ValueError('请输入 2–60 字的具体要求，不含人名提及、路径或密钥')
     if kind=='完成回复':
@@ -65,10 +76,12 @@ def teach(state,row,kind,answer='',reason='',target=None):
             else: items.remove(item)
         for lesson in lessons.values():
             if lesson.get('target')==key: lesson['answer']=answer
+    text=row['body'] if len(batch)==1 else '\n'.join(f"{r['author']}：{r['body']}" for r in batch)
     if kind=='忽略':
-        items[:]=[it for it in items if it[4]!=row['body'] or it[1]=='完成']
-    lesson=dict(kind=kind,text=row['body'],answer=answer,reason=reason.strip()[:300],updated=time.time_ns(),
-                target=str(target) if kind=='完成回复' else '',author=row['author'])
+        items[:]=[it for it in items if it[4] not in sources.values() and it[4]!=text or it[1]=='完成']
+    author=batch[-1]['author'] if kind=='完成回复' else row['author']
+    lesson=dict(kind=kind,text=text,sources=sources,answer=answer,reason=reason.strip()[:300],updated=time.time_ns(),
+                target=str(target) if kind=='完成回复' else '',author=author)
     lessons[key]=lesson
     apply(items,lesson)
 
@@ -106,6 +119,7 @@ def examples(lessons,text):
 
 def analyze(items,rows,job,previous):
     lessons=job['lessons']
+    owners=source_index(lessons)
     items=[list(it) for it in items]
     pending=[]
     corrections=dict(job['corrections'])
@@ -124,8 +138,11 @@ def analyze(items,rows,job,previous):
         pending.clear()
     for row in rows:
         text=row['body']
-        lesson=lessons.get(str(row['id']))
-        if lesson and lesson['text']==text:
+        rid=str(row['id'])
+        owner=owners.get(rid)
+        lesson=lessons.get(owner)
+        if lesson and lesson.get('sources',{owner:lesson['text']}).get(rid)==text:
+            if rid!=owner: continue
             flush()
             apply(items,lesson)
             context.append(text[:180])
