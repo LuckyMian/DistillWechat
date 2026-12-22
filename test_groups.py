@@ -16,6 +16,19 @@ class GroupTests(unittest.TestCase):
         self.s=Store(tmp.name)
         self.addCleanup(self.s.db.close)
 
+    def test_personal_group(self):
+        from categories import FILTERS,CATS,matches
+        self.assertIn('个人群',CATS)
+        self.assertIn('个人群',FILTERS)
+        self.assertFalse(matches('个人群',ALL_PROJECTS))
+        i=self.s.add('同学群','个人群')
+        self.assertEqual(self.s.chat(i)['domain'],'个人')
+        self.s.category(i,'内部项目群')
+        self.s.category(i,'个人群')
+        self.assertEqual(self.s.chat(i)['domain'],'个人')
+        self.s.ingest(i,'2026-12-22 09:00 甲：周末一起去爬山')
+        self.assertTrue(period_report.records(self.s,'2026-12-22 00:00','2026-12-22 23:59','个人群','个人'))
+
     def test_company_types(self):
         for cat in PROJECTS:
             i=self.s.add(cat,cat)
@@ -58,6 +71,33 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(names,['工程群'])
         self.assertEqual(autochat.sync(self.s,names,'工程群'),1)
 
+    def test_edit_keeps_scroll_and_nearest_chat(self):
+        from app import Desk,QWidget,application
+        qt=application()
+        root=QWidget()
+        desk=Desk(root,self.s.home/'scroll')
+        try:
+            ids=[desk.store.add(f'会话{i:02}','普通私聊') for i in range(50)]
+            desk.list.setFixedHeight(200)
+            desk.cat_filter.setCurrentText('普通私聊')
+            desk.current=ids[32]
+            desk.refresh()
+            desk.list.doItemsLayout()
+            bar=desk.list.verticalScrollBar()
+            bar.setValue(30)
+            self.assertEqual(bar.value(),30)
+            desk.domain.setCurrentText('个人')
+            desk.change_domain(None)
+            self.assertEqual(bar.value(),30)
+            desk.cat.setCurrentText('重要私聊')
+            desk.change(None)
+            self.assertEqual(desk.current,ids[33])
+            self.assertEqual(bar.value(),30)
+        finally:
+            desk.store.db.close()
+            root.close()
+            root.deleteLater()
+
     def test_unlock(self):
         from app import Desk,QWidget,application
         from PySide6.QtWidgets import QComboBox
@@ -96,7 +136,7 @@ class GroupTests(unittest.TestCase):
             self.assertIsNone(desk.requested)
             self.assertNotEqual(gen,desk.generation)
             guards[0].close.assert_called_once()
-            desk.work=lambda fn,finish:finish(fn())
+            desk.work=lambda fn,finish,**kwargs:finish(fn())
             with patch('vision.grab',return_value=object()),patch('autochat.monitor',
                     return_value=(['工程群'],'',None,[],[(i,'工程群')])),patch.object(desk,'backfill') as backfill:
                 desk.tick()

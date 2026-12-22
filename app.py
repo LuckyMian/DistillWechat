@@ -34,6 +34,7 @@ class Desk:
         self.unread=set()
         self.visited=set()
         self.requested=None
+        self.last_monitor_status=None
         self.history_progress=queue.Queue()
         self.generation=0
         self.events=queue.Queue()
@@ -103,6 +104,7 @@ class Desk:
 
     def status(self,msg):
         self.note.setText(str(msg)[:86])
+        self.note.setToolTip(str(msg))
         self.console.appendPlainText(now()+'   '+str(msg))
 
     def error(self,e):
@@ -114,7 +116,11 @@ class Desk:
         return ((not cats or any(matches_category(c['cat'],cat) for cat in cats))
                 and (not domains or c['domain'] in domains))
 
-    def refresh(self):
+    def refresh(self, *, preserve=False):
+        bar=self.list.verticalScrollBar()
+        position=bar.value()
+        previous=self.list.rows.get(str(self.current))
+        index=self.list.indexOfTopLevelItem(previous) if previous else 0
         blocker=QSignalBlocker(self.list)
         self.list.clear()
         for c in self.store.db.execute('SELECT * FROM chats ORDER BY name'):
@@ -122,9 +128,14 @@ class Desk:
                 mark='● ' if c['id'] in self.unread and c['cat']!=CATS[-1] else ''
                 self.list.append((mark+c['name'],c['cat'],c['domain']),str(c['id']))
         ids=list(self.list.rows)
-        if str(self.current) not in ids: self.current=int(ids[0]) if ids else None
+        if str(self.current) not in ids:
+            nearest=min(index,len(ids)-1) if preserve else 0
+            self.current=int(ids[nearest]) if ids else None
         if self.current:
             self.list.reveal(str(self.current))
+        if preserve:
+            self.list.doItemsLayout()
+            bar.setValue(position)
         self.details()
 
     def select(self):
@@ -231,7 +242,7 @@ class Desk:
     def change_domain(self,_):
         if self.current:
             self.store.set_domain(self.current,self.domain.currentText())
-            self.refresh()
+            self.refresh(preserve=True)
 
     def change(self,_):
         i=self.current
@@ -245,7 +256,7 @@ class Desk:
             self.bind_conf('')
             self.status('已停止该会话采集，历史数据仍保留在本地')
         else: self.store.report(i)
-        self.refresh()
+        self.refresh(preserve=True)
 
     def paste(self):
         i=self.need()
@@ -506,10 +517,10 @@ class Desk:
         button(a,'取消',win.reject)
         win.open()
 
-    def work(self,fn,callback):
+    def work(self,fn,callback,*,quiet=False):
         if self.busy: raise ValueError('后台正在处理，请稍后重试')
         self.busy=True
-        self.status('正在本机处理…')
+        if not quiet: self.status('正在本机处理…')
         def run():
             try: self.events.put((callback,fn(),None))
             except Exception as e: self.events.put((callback,None,e))
@@ -562,6 +573,7 @@ class Desk:
         if not self.running:
             self.lease=self.lease_factory()
             self.boards.begin()
+            self.last_monitor_status=None
             self.incoming=autochat.NewMessages()
             self.latest_notice=None
             self.visited.clear()
@@ -654,8 +666,8 @@ class Desk:
             if failed: state+=' · 视觉筛选失败，已跳过未审核图片'
             self.status(f'历史补采 · {pages} 帧 · 新增或更新 {count} 条 · 图片 {saved} 个 · {state}')
             self.next=time.monotonic()+2
-        self.work(run,finish)
-        self.status('正在切换并读取新消息' if newest else '正在补采微信历史消息')
+        self.status('正在切换并读取新消息' if newest else f'正在补采「{name}」历史消息')
+        self.work(run,finish,quiet=True)
 
     def tick(self):
         QTimer.singleShot(600,self.root,self.tick)
@@ -664,13 +676,13 @@ class Desk:
             self.status('微信窗口已变化或接管失效，监控已暂停')
             return
         if self.composer.pending: return
-        self.twin.tick()
-        if self.boards.tick(): return
         if self.requested and not self.busy:
             target=self.requested
             self.requested=None
             self.backfill(target,False)
             return
+        self.twin.tick()
+        if self.boards.tick(): return
         if not self.running or self.busy or time.monotonic()<self.next: return
         self.next=time.monotonic()+int(self.delay.currentText())
         gen=self.generation
@@ -746,7 +758,7 @@ class Desk:
             marked.discard(None)
             if added or marked!=self.unread:
                 self.unread=marked
-                self.refresh()
+                self.refresh(preserve=True)
             if added:
                 msg=f'新增或补全 {added} 个会话 · 下一轮自动匹配'
             summaries=0
@@ -769,7 +781,10 @@ class Desk:
             for i in copied: self.store.report(i)
             if copied: self.details()
             if ai_failed: msg+=' · 视觉模型失败，已跳过未审核图片'
-            self.status(f'疑似未读 {len(marked)} · 新摘要 {summaries} · {msg} · 目录异常 {warnings}')
+            summary=f'疑似未读 {len(marked)} · 新摘要 {summaries} · {msg} · 目录异常 {warnings}'
+            if summary!=self.last_monitor_status or copied or added:
+                self.status(summary)
+                self.last_monitor_status=summary
             if discover and self.lease and names and not self.requested:
                 known=[tuple(r) for r in self.store.db.execute('SELECT id,name,cat FROM chats')]
                 incoming=self.incoming.update(names,title,known,previews,unread)
@@ -782,7 +797,7 @@ class Desk:
                     target=history.choose(names,title,known,self.visited)
                     if target: self.backfill(target[0],True)
                 if not notice: self.latest_notice=None
-        self.work(run,finish)
+        self.work(run,finish,quiet=True)
 
     def demo(self):
         for name,cat,text in DEMO:

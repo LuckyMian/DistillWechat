@@ -5,7 +5,7 @@ from urllib.parse import quote
 from digest_report import key_points, line, html_report
 from chat_media import marker_key
 
-from categories import CATS, PROJECTS, NOTICE, COMPANY, report_title
+from categories import CATS, PROJECTS, NOTICE, default_domain, report_title
 DOMAINS = ('未划分','个人','公司')
 EXT = set('.png .jpg .jpeg .webp .bmp .pdf .doc .docx .xls .xlsx .ppt .pptx .zip .7z .txt .md .csv .dwg .psd .mp4'.split())
 IMAGE_TYPES={'.png','.jpg','.jpeg','.webp','.bmp','.gif'}
@@ -113,7 +113,7 @@ class Store:
         name=name.strip()
         if not name: raise ValueError('会话名不能为空')
         cat=cat or self.pref('default',CATS[1])
-        domain='公司' if cat in COMPANY else self.pref('default_domain',DOMAINS[0])
+        domain=default_domain(cat) or self.pref('default_domain',DOMAINS[0])
         with self.db:
             self.db.execute('INSERT OR IGNORE INTO chats(name,cat,domain) VALUES(?,?,?)',
                             (name,cat,domain))
@@ -125,7 +125,7 @@ class Store:
         self.report(i)
     def category(self,i,cat):
         with self.db:
-            self.db.execute("UPDATE chats SET cat=?, domain=CASE WHEN ? THEN '公司' ELSE domain END, folder=CASE WHEN ? THEN folder ELSE '' END WHERE id=?",(cat,cat in COMPANY,cat in PROJECTS,i))
+            self.db.execute("UPDATE chats SET cat=?, domain=COALESCE(?,domain), folder=CASE WHEN ? THEN folder ELSE '' END WHERE id=?",(cat,default_domain(cat),cat in PROJECTS,i))
             if cat!=CATS[-1]:
                 for row in self.rows(i):
                     if row['source']=='人工核对': continue

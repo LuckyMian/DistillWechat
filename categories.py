@@ -2,9 +2,16 @@
 PROJECTS = ('项目群','内部项目群','外部项目群')
 NOTICE = '公司通知群'
 COMPANY = (*PROJECTS[1:],NOTICE)
-CATS = ('项目群','普通私聊','重要私聊',*COMPANY,'不监控')
+PERSONAL_GROUP = '个人群'
+CATS = ('项目群','普通私聊','重要私聊',*COMPANY,PERSONAL_GROUP,'不监控')
 ALL_PROJECTS = '全部项目群'
-FILTERS = (ALL_PROJECTS,*PROJECTS,NOTICE,'普通私聊','重要私聊','不监控')
+FILTERS = (ALL_PROJECTS,*PROJECTS,NOTICE,PERSONAL_GROUP,'普通私聊','重要私聊','不监控')
+
+
+def default_domain(cat):
+    if cat in COMPANY: return '公司'
+    if cat==PERSONAL_GROUP: return '个人'
+    return None
 
 
 def matches(cat,selection):

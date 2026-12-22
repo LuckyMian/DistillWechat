@@ -157,7 +157,9 @@ class TestStore(unittest.TestCase):
         root=QWidget()
         desk=Desk(root,self.home/'monitor',lease_factory=lambda:None)
         try:
-            def immediate(fn,callback): callback(fn())
+            def immediate(fn,callback,**kwargs):
+                if desk.running: self.assertTrue(kwargs.get('quiet'))
+                callback(fn())
             desk.work=immediate
             with patch('vision.grab',return_value=synthetic('模拟项目','请明天提交修改方案')):
                 desk.scan_list(startup=True)
@@ -255,7 +257,7 @@ class TestStore(unittest.TestCase):
         self.assertTrue('验收' in rows[0][1] and '设计' in rows[1][1])
         self.assertEqual(d.send.call_count,5)
         d=Mock()
-        d.grab.side_effect=[before,before]
+        d.grab.return_value=before
         with self.assertRaises(RuntimeError), patch('vision.bubble_rows') as read:
             hc.collect('模拟项目',d)
         read.assert_not_called()

@@ -93,6 +93,8 @@ class Driver:
         def pack(a,b): return (a&65535)|((b&65535)<<16)
         self.check()
         if delta:
+            # Let Qt route the wheel to the chat viewport without moving the cursor.
+            gui.PostMessage(hwnd,con.WM_MOUSEMOVE,0,pack(x,y))
             gui.PostMessage(hwnd,con.WM_MOUSEWHEEL,(delta&65535)<<16,pack(*screen))
         else:
             gui.PostMessage(hwnd,con.WM_LBUTTONDOWN,con.MK_LBUTTON,pack(x,y))
@@ -152,8 +154,14 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
         target=destination(layout,key)
         if not target: raise RuntimeError('目标会话不在可见列表或名称有歧义')
         driver.send(frame,target)
-        frame=driver.grab()
-        layout=visible(frame)
+        for attempt in range(3):
+            if attempt:
+                progress('等待微信加载目标会话…')
+                time.sleep(.35)
+            frame=driver.grab()
+            layout=visible(frame)
+            if layout[1]==key and layout[2]: break
+            if layout[1] and layout[1] not in (original,key): break
     if layout[1]!=key or not layout[2]:
         raise RuntimeError('未能确认目标标题与输入区，已跳过')
     if sum(autochat.matches(n,key) for n,_ in layout[0])>1:
@@ -200,7 +208,29 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
                 status='标题或布局改变，已停止'
                 break
             candidate=frame[y:b,x:r]
-            if unchanged(candidate,area): break
+            if step==0 and unchanged(candidate,area):
+                # A cached frame or a delayed history load can look like the top.
+                progress('首屏未变化，等待历史消息加载…')
+                time.sleep(.45)
+                frame=driver.grab()
+                layout=visible(frame)
+                if layout[1]!=key or layout[2]!=box:
+                    status='等待加载时标题或布局改变，已停止'
+                    break
+                candidate=frame[y:b,x:r]
+                if unchanged(candidate,area):
+                    progress('首屏仍未变化，换位置重试上翻…')
+                    driver.send(frame,(x+(r-x)*3//4,y+(b-y)//3),120)
+                    time.sleep(.35)
+                    frame=driver.grab()
+                    layout=visible(frame)
+                    if layout[1]!=key or layout[2]!=box:
+                        status='重试时标题或布局改变，已停止'
+                        break
+                    candidate=frame[y:b,x:r]
+            if unchanged(candidate,area):
+                if step==0: status='重试后画面未变化，可能已到顶部或微信未响应滚动'
+                break
             offset+=ticks
             ratio=vertical_overlap(area,candidate)
             if ticks==2 and (ratio is None or ratio<.25):
@@ -263,4 +293,5 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
         merge_page(lines,wx_access.restore_quotes(rows,texts) if texts else rows)
     if uncertain: status+=f' · {uncertain} 处重叠待核对'
     if corrections: status+=f' · 纠偏 {corrections} 次'
+    if not lines: status+=' · 未识别到正文'
     return lines,len(pages),status

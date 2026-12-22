@@ -10,6 +10,29 @@ class CaptureExtra(unittest.TestCase):
         self.img=np.random.default_rng(4).integers(0,256,(600,140,3),dtype=np.uint8)
         self.layout=([('项目',30)],'项目',(0,0,140,200),0,1)
 
+    def test_backfill_retries_stalled_first_scroll(self):
+        driver=Mock()
+        first=self.img[300:500]
+        driver.grab.side_effect=[first,first,first,self.img[240:440],first]
+        with patch.object(hc,'visible',return_value=self.layout), patch.object(
+                hc.vision,'bubble_rows',return_value=[]), patch.object(hc.time,'sleep'):
+            _,count,_=hc.collect('项目',driver,1)
+        self.assertEqual(count,2)
+        self.assertEqual([c.args[-1] for c in driver.send.call_args_list],[120,120,-120])
+        self.assertNotEqual(driver.send.call_args_list[0].args[1],driver.send.call_args_list[1].args[1])
+
+    def test_backfill_waits_for_switch_and_rechecks_title(self):
+        driver=Mock()
+        driver.grab.return_value=self.img[:200]
+        other=(self.layout[0],'其他',*self.layout[2:])
+        with patch.object(hc,'visible',side_effect=[other,other,self.layout,self.layout,other]), patch.object(
+                hc.vision,'bubble_rows',return_value=[]) as read, patch.object(hc.time,'sleep'):
+            _,count,status=hc.collect('项目',driver,1)
+        self.assertEqual(count,1)
+        self.assertIn('标题',status)
+        self.assertEqual(read.call_count,1)
+        self.assertEqual(driver.send.call_count,2)
+
     def test_overlap(self):
         self.assertAlmostEqual(hc.vertical_overlap(self.img[200:400],self.img[156:356]),.78)
         blank=np.zeros_like(self.img)
