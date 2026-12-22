@@ -43,6 +43,26 @@ class ReplyTest(unittest.TestCase):
         self.assertEqual(self.driver.send.call_count,3)
         self.assertEqual(self.driver.send.call_args.args[1],(833,606))
 
+    def test_offscreen_target_rechecked_before_typing(self):
+        driver = Mock()
+        start = ([('另一群',40)],'另一群',*self.layout[2:])
+        found = (self.layout[0],*start[1:])
+        with patch('wx_access.reveal_session',return_value='scrolled'), \
+             patch.object(reply.history,'visible',side_effect=[start,found,start]) as visible, \
+             patch.object(reply,'type_text') as typing, self.assertRaisesRegex(RuntimeError,'标题'):
+            reply.send_reply(1,'收到',self.chats,driver)
+        self.assertTrue(visible.call_args_list[0].kwargs['capture'])
+        driver.send.assert_called_once_with(driver.grab.return_value,(135,115))
+        typing.assert_not_called()
+
+    def test_duplicate_offscreen_target_never_clicked(self):
+        driver = Mock()
+        start = ([('另一群',40)],'另一群',*self.layout[2:])
+        with patch('wx_access.reveal_session',return_value='duplicate'), \
+             patch.object(reply.history,'visible',return_value=start), self.assertRaisesRegex(RuntimeError,'同名'):
+            reply.send_reply(1,'收到',self.chats,driver)
+        driver.send.assert_not_called()
+
     def test_no_click_after_change(self):
         for options in (dict(changed=True),dict(readback='收到其他内容')):
             with self.assertRaises(RuntimeError):

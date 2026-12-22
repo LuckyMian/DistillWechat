@@ -74,11 +74,12 @@ def send_reply(chat_id, text, chats, driver):
     if driver.lease is None:
         raise RuntimeError('请先开始监控')
     frame = driver.grab()
-    layout = history.visible(frame)
+    layout = history.visible(frame,capture=True)
     if layout[1] != key:
+        frame,layout = history.locate_session(driver,key,frame,layout,lambda _: None)
         target = history.point(layout,key)
         if not target:
-            raise RuntimeError('目标会话不在微信可见列表或名称有歧义')
+            raise RuntimeError('无法唯一定位目标，请核对微信会话全名')
         driver.send(frame,target)
         frame = driver.grab()
         layout = history.visible(frame)

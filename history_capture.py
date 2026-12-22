@@ -138,14 +138,14 @@ def vertical_overlap(before, after):
 
 
 def locate_session(driver,key,frame,layout,progress):
-    """Only manual backfill may move the session list. Never open a container."""
+    """Locate a session for manual backfill or a confirmed reply."""
     import wx_access
     original=layout[1]
     def verified():
         if not layout[0]:
             raise RuntimeError('未识别到普通会话列表，已跳过折叠或不可见聊天')
         if layout[1] and layout[1]!=original:
-            raise RuntimeError('查找时当前聊天已变化，请重新补采')
+            raise RuntimeError('查找时当前聊天已变化，请核对后重试')
         if sum(autochat.matches(n,key) for n,_ in layout[0])>1:
             raise RuntimeError('存在同名或相似会话，无法唯一定位')
         return point(layout,key)
@@ -153,7 +153,7 @@ def locate_session(driver,key,frame,layout,progress):
     if verified(): return frame,layout
     progress('正在微信普通会话列表中定位目标…')
     state=wx_access.reveal_session(driver,key)
-    if state=='duplicate': raise RuntimeError('微信列表中有同名会话，已停止补采')
+    if state=='duplicate': raise RuntimeError('微信列表中有同名会话，无法唯一定位')
     if state=='scrolled':
         frame=driver.grab()
         layout=visible(frame,capture=True)
@@ -173,7 +173,7 @@ def locate_session(driver,key,frame,layout,progress):
             if verified(): return frame,layout
             stationary=stationary+1 if rows==layout[0] else 0
             if stationary>=2: break
-    raise RuntimeError('普通列表翻页后仍未找到目标，请核对微信会话名称；折叠聊天不会采集')
+    raise RuntimeError('普通列表翻页后仍未找到目标，请核对会话全名并确认聊天未折叠')
 
 
 def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
