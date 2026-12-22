@@ -70,7 +70,7 @@ def open_reply(d):
     checked=set(ids)
     def selected():
         return [r for r in history if r['id'] in checked]
-    def show(rule):
+    def show(rule,ocr=()):
         nonlocal referenced
         referenced=rule.get('source')
         turns[:]=rule['turns']
@@ -80,7 +80,7 @@ def open_reply(d):
             evidence=[item['source']+' · '+item['intent']+' → '+item['strategy']]
         prefix='参考示范：' if referenced else '我：'
         if rule.get('public'): prefix='公开参考：'
-        conversation.setPlainText('\n'.join([prefix+t for t in evidence]+['千问：'+rule['reason']]))
+        conversation.setPlainText('\n'.join([*ocr,*[prefix+t for t in evidence],'千问：'+rule['reason']]))
         forget.setEnabled(bool(referenced or turns))
         conversation.verticalScrollBar().setValue(conversation.verticalScrollBar().maximum())
         conversation.show()
@@ -104,7 +104,7 @@ def open_reply(d):
         examples=rules()
         rule=lessons.original(rows,examples) if rows else None
         forget.setEnabled(bool(rule))
-        if rule and 'receipt' not in rule and not lessons.quoted(rule['turns']) and lessons.clean_reply(rule['reply'],rule['turns'])==rule['reply']:
+        if rule and not any(map(lessons.is_picture,rows)) and 'receipt' not in rule and not lessons.quoted(rule['turns']) and lessons.clean_reply(rule['reply'],rule['turns'])==rule['reply']:
             show(rule)
             note.setText('已按本会话的示范拟好回复，请核对后放入回复框。')
         else:
@@ -136,18 +136,25 @@ def open_reply(d):
         version=revision
         prior=referenced['turns'] if referenced else turns
         request=prior+[message] if message else []
+        pictures=[r for r in rows if lessons.is_picture(r)]
+        paths=boards.image_paths(store,i,pictures) if pictures else {}
         def run():
             try:
-                result=lessons.learn(rows,request) if message else lessons.infer(rows,examples,public=has_public)
-                results.put((version,result,None))
-            except Exception as e: results.put((version,None,str(e)[:160]))
+                context=lessons.read_pictures(rows,paths) if pictures else rows
+                if message:
+                    result=lessons.learn(context,request)
+                else:
+                    result=lessons.infer(context,examples,public=has_public)
+                ocr=[r['author']+'：'+r['body'] for r in context if 'marker' in r.keys()]
+                results.put((version,result,ocr,None))
+            except Exception as e: results.put((version,None,[],str(e)[:160]))
         if message: busy(True)
-        note.setText('千问正在本机阅读勾选的消息…')
+        note.setText('正在本机识别图片文字并交给千问判断…' if pictures else '千问正在本机阅读勾选的消息…')
         timer.start(100)
         threading.Thread(target=run,daemon=True).start()
     def finish():
         if results.empty(): return
-        version,rule,error=results.get_nowait()
+        version,rule,ocr,error=results.get_nowait()
         if version!=revision: return
         timer.stop()
         busy(False)
@@ -157,7 +164,7 @@ def open_reply(d):
         if error:
             note.setText('未保存 · '+error)
             return
-        show(rule)
+        show(rule,ocr)
         edit.clear()
         if rule['turns']:
             state=boards.settings(store,i)

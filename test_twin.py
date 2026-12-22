@@ -12,6 +12,58 @@ import wx_memory as mem
 
 
 class TwinTest(unittest.TestCase):
+    def test_teach_image_checks_minimum_and_keeps_marker(self):
+        import json
+        import reply_lessons as lessons
+        marker='[图片] 123456abcdef'
+        rows=[dict(id=1,author='甲',marker=marker,body='[图片识别文字]\n内存：48GB')]
+        turns=['内存需要达到 48G，满足就回复通过，然后加上（本条内容由AI回复）']
+        answers=[dict(reason='检查内存',reply='通过'),dict(reason='内存达标',applies=True,reply='通过')]
+        with patch('localai.ask',side_effect=[json.dumps(a) for a in answers]) as ask:
+            rule=lessons.learn(rows,turns)
+        self.assertEqual(rule['sample'],[['甲',marker]])
+        self.assertEqual(rule['reply'],'通过（本条内容由AI回复）')
+        for call in ask.call_args_list:
+            self.assertIn('已达到教学最低要求48GB',call.args[1])
+        self.assertEqual(lessons.checked_reply(dict(applies=True,reply=''),turns),'')
+
+    def test_image_reply_rechecks_empty_legacy_example(self):
+        import json
+        import reply_lessons as lessons
+        from chat_media import extract
+        from sample_ui import media_sample
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QPlainTextEdit,QLineEdit
+        clip=extract(media_sample())[0]
+        self.s.store_capture(self.i,[('甲',clip.marker)],[clip])
+        rows=task_boards.history(self.s,self.i,images=True)
+        state=task_boards.settings(self.s,self.i)
+        state['reply_examples']=[dict(ids=[rows[0]['id']],sample=lessons.sample(rows),
+            turns=['内存需要达到 48G，不满足说明原因'],reason='旧图未识别',reply='')]
+        task_boards.save(self.s,self.i,state)
+        answers=[dict(example=1,reason='配置单',reply='核对内存'),
+                 dict(applies=True,reason='未达到要求',reply='内存只有32GB')]
+        with patch('context_reply_ui.threading') as threads,patch('vision.recognize',
+                return_value=[('RAM: 32 GB',.99,[]),('错误',.3,[])]) as ocr,patch(
+                'localai.ask',side_effect=[json.dumps(a) for a in answers]) as ask:
+            threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
+            win=self.d.composer.handle()
+            timers=win.findChildren(QTimer)
+            next(t for t in timers if t.isSingleShot()).timeout.emit()
+            next(t for t in timers if not t.isSingleShot() and t.isActive()).timeout.emit()
+            ocr.assert_called_once()
+            self.assertEqual(win.findChild(QLineEdit).text(),'内存只有32GB')
+            self.assertIn('RAM: 32 GB',next(e for e in win.findChildren(QPlainTextEdit) if e.isReadOnly()).toPlainText())
+            for call in ask.call_args_list:
+                self.assertIn('RAM: 32 GB',call.args[1])
+                self.assertNotIn('错误',call.args[1])
+            self.assertIn('未达到教学最低要求48GB',ask.call_args.args[1])
+            win.reject()
+        with self.assertRaisesRegex(ValueError,'采集大图'):
+            lessons.read_pictures(rows,{})
+        with patch('vision.recognize',return_value=[]),self.assertRaisesRegex(ValueError,'采集大图'):
+            lessons.read_pictures(rows,task_boards.image_paths(self.s,self.i,rows))
+
     def test_reply_context_teach_and_reuse(self):
         import json
         from desktop import Table
