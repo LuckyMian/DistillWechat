@@ -97,11 +97,14 @@ def run_profiles(qt, base, desk_factory):
         desk.account_button.clicked.connect(switch)
         desk.account_button.show()
         sys.excepthook = lambda t,e,b: desk.error(e)
-        root.show()
+        from wechat_dock import WeChatDock
+        dock=WeChatDock(desk)
+        dock.show()
         startup.start(600)
         try:
             qt.exec()
         finally:
+            dock.stop()
             desk.generation += 1
             if desk.lease: desk.lease.close()
             if desk.capture: desk.capture.close()

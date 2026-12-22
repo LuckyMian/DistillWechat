@@ -6,6 +6,66 @@ from ledger import Store, CATS
 
 
 class AccountTests(unittest.TestCase):
+    def test_dock_placement(self):
+        from wechat_dock import placement
+        work=(0,0,2560,1392)
+        self.assertEqual(placement((100,200,1000,840),work,1,1280,False),
+                         ((1004,200,1280,640),True))
+        self.assertEqual(placement((1500,200,2400,840),work,1,1280,True),
+                         ((1460,461,36,118),False))
+        for closed in (True,False):
+            (x,y,w,h),_=placement((-1920,-8,0,1088),(-1920,0,0,1040),1.5,1280,closed)
+            self.assertTrue(-1920<=x<x+w<=0 and 0<=y<y+h<=1040)
+
+    def test_dock_controls_and_lifecycle(self):
+        from unittest.mock import patch
+        from app import Desk,application,QWidget
+        import wechat_dock as dock
+        qt=application()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dock.vision,'find',return_value=(11,12)), \
+                patch.object(dock,'same',return_value=True) as same, \
+                patch.object(dock.gui,'IsWindowVisible',return_value=True), \
+                patch.object(dock.gui,'IsIconic',return_value=False) as iconic, \
+                patch.object(dock,'window_info',return_value=((100,100,900,800),(0,0,2560,1400),1)) as info, \
+                patch.object(dock.gui,'SetWindowPos') as move:
+            root=QWidget()
+            d=Desk(root,tmp)
+            panel=dock.WeChatDock(d)
+            try:
+                panel.show()
+                self.assertTrue(panel.attached)
+                self.assertEqual(move.call_args.args[2:6],(904,100,1280,700))
+                info.return_value=((200,80,1000,850),(0,0,2560,1400),1)
+                panel.sync()
+                self.assertEqual(move.call_args.args[2:6],(1004,80,1280,770))
+                panel.fold_button.click()
+                self.assertTrue(panel.handle.isVisible())
+                self.assertFalse(panel.area.isVisible())
+                self.assertEqual(d.store.pref('dock_closed'),'1')
+                d.save_layout()
+                panel.handle.click()
+                self.assertTrue(panel.area.isVisible())
+                iconic.return_value=True
+                panel.sync()
+                self.assertTrue(root.isMinimized())
+                iconic.return_value=False
+                panel.sync()
+                self.assertFalse(root.isMinimized())
+                panel.toggle.click()
+                self.assertFalse(panel.attached)
+                self.assertEqual(d.store.pref('dock_wechat'),'0')
+                panel.toggle.click()
+                self.assertTrue(panel.attached)
+                same.return_value=False
+                panel.sync()
+                self.assertFalse(panel.attached)
+                self.assertTrue(panel.area.isVisible())
+            finally:
+                panel.stop()
+                root.close()
+                d.store.db.close()
+                root.deleteLater()
+
     def test_saved_workspace(self):
         from app import Desk,application,QWidget
         from accounts import last_profile

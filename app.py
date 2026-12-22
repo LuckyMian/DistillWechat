@@ -127,7 +127,8 @@ class Desk:
 
     def save_layout(self):
         fields=self.layout_fields()
-        states=[bytes((w.saveGeometry() if w is self.root else w.saveState()).toBase64()).decode()
+        geometry=getattr(self,'floating_geometry',None) or self.root.saveGeometry()
+        states=[bytes((geometry if w is self.root else w.saveState()).toBase64()).decode()
                 for w in fields]
         self.store.set('workspace',json.dumps(dict(states=states,tab=self.tabs.currentIndex(),
             categories=self.cat_filter.selected,domains=self.domain_filter.selected,

@@ -325,7 +325,7 @@ def build_ui(d):
     outer = QVBoxLayout(root)
     outer.setContentsMargins(18,12,18,10)
     outer.setSpacing(14)
-    bar = panel(outer, True)
+    bar = d.toolbar = panel(outer, True)
     label(bar,'DistillWechat','brand')
     d.account_button = QPushButton('切换账号')
     bar.addWidget(d.account_button)
