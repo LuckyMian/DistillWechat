@@ -27,6 +27,22 @@ class ReplyTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'草稿'):
                 reply.inspect_editor(frame,self.layout,'测试群')
 
+    def test_file_reply_ocr(self):
+        expected = '收到文件示例.docx，我稍后会查看文件并回复（本条消息来自AI）'
+        observed = expected.replace('docx','docX').replace('AI','Al')
+        for text in (observed, observed.replace('）',')')):
+            with patch.object(reply.vision,'recognize',side_effect=[
+                    self.button, [(text,.94,[])]]):
+                self.assertEqual(reply.inspect_editor(
+                    self.blank,self.layout,'测试群',expected), (833,606))
+        for text in (observed.replace('示例','示列'), observed.replace('docX','doc'),
+                     observed.replace('会','不会'), observed.split('（')[0],
+                     observed + '其他', observed.replace('稍后','稍 后')):
+            self.assertFalse(reply.draft_matches([(text,.99,[])], expected))
+        self.assertFalse(reply.draft_matches([(observed,.89,[])], expected))
+        self.assertFalse(reply.draft_matches([(observed,.99,[])]*2, expected))
+        self.assertFalse(reply.draft_matches([('编号Al',.99,[])], '编号AI'))
+
     def exercise(self, readback='收到', final=None, changed=False):
         driver = self.driver = Mock()
         driver.grab.return_value = self.blank

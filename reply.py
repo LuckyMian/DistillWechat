@@ -1,4 +1,5 @@
 """Single-line replies through an exclusively leased WeChat window."""
+import re
 import time
 
 import numpy as np
@@ -21,6 +22,25 @@ def validate(chat_id, text, chats):
     return key
 
 
+def draft_matches(tokens, expected):
+    if len(tokens) != 1 or not tokens[0][1] >= .9:
+        return False
+    actual = tokens[0][0]
+    if actual == expected:
+        return True
+    # Only tolerate OCR variants in the trailing disclosure and Word
+    # extension. Keep the filename stem, message and other spacing exact.
+    disclosure = re.search(r' ?[（(]本条消息来自AI[）)]$', expected)
+    if disclosure and disclosure.start():
+        expected = expected[:disclosure.start()]
+        actual, count = re.subn(r' ?[（(]本条消息来自A[Il][）)]$', '', actual)
+        if not count:
+            return False
+    return actual == expected or re.sub(
+        r'^(已?收到文件[^，]+\.doc)X，', r'\1x，', actual, count=1
+    ) == expected
+
+
 def inspect_editor(frame, layout, key, expected=''):
     rows, title, box, _, scale = layout
     if title != key or not box or sum(autochat.matches(n,key) for n,_ in rows) > 1:
@@ -41,7 +61,7 @@ def inspect_editor(frame, layout, key, expected=''):
             raise RuntimeError('微信输入区可能已有草稿，请先检查')
         return x+px(28), y+px(15)
     tokens = vision.recognize(area)
-    if len(tokens)!=1 or tokens[0][1]<.9 or tokens[0][0]!=expected:
+    if not draft_matches(tokens, expected):
         raise RuntimeError('无法核对输入文字，请检查微信草稿')
     return button
 
