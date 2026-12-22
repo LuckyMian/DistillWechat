@@ -30,12 +30,12 @@ def open_action(d,selected=None,parent=None):
     state=boards.settings(d.store,i)
     rules=state.get('routes',[])
     suggested=d.composer.suggestions.get(i)
-    if len(ids)==1:
+    if parent is None and len(ids)==1:
         selected=actions.bundle(history[max(0,start-1):start+1],rules)
         ids=[r['id'] for r in selected]
         start-=len(ids)-1
     previous=history[max(0,start-5):start]
-    win,layout=dialog(parent or d.root,'千问 8B · 替我处理')
+    win,layout=dialog(parent or d.root,'更多工具 · 材料与任务')
     win.resize(930,min(790,win.screen().availableGeometry().height()-60))
     label(layout,name,'heading')
     text='\n'.join(r['author']+'：'+r['body'] for r in selected)
@@ -351,7 +351,7 @@ def open_action(d,selected=None,parent=None):
     collect.toggled.connect(update)
     update()
     win.open()
-    if suggested and selected==history[-len(ids):] and ids[-1]==suggested[0] and selected[-1]['body']==suggested[1] and len(ids)==len(actions.bundle(history,rules)):
+    if suggested and suggested[2] and selected==history[-len(ids):] and ids[-1]==suggested[0] and selected[-1]['body']==suggested[1] and len(ids)==len(actions.bundle(history,rules)):
         ready(suggested[2])
         d.composer.suggestions.pop(i,None)
         d.composer.select(d.store.chat(i))

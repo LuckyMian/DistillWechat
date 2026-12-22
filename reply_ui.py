@@ -42,8 +42,8 @@ class Composer:
         self.assist.setEnabled(bool(chat and chat['cat']!='不监控') and not self.pending)
         suggestion=self.suggestions.get(chat['id']) if chat else None
         self.assist.setText('替我处理 · 1' if suggestion else '替我处理')
-        self.assist.setToolTip(suggestion[2]['tool']+' · '+suggestion[2]['goal'] if suggestion else
-                               '选择消息，让千问判断任务、调用工具或拟回复')
+        self.assist.setToolTip('查看上下文并拟回复' if suggestion else
+                               '勾选上下文，教千问如何回复')
         key = (chat['id'],chat['name']) if chat and chat['cat']!='不监控' else None
         if key != self.current:
             self.current = key
@@ -56,12 +56,21 @@ class Composer:
         import task_boards as boards
         d=self.desk
         if not d.running or not d.twin.allowed(i): return
-        rules=boards.settings(d.store,i).get('routes',[])
-        if not rules: return
+        import reply_lessons
+        state=boards.settings(d.store,i)
+        rules=state.get('routes',[])
+        examples=state.get('reply_examples',[])
+        if not rules and not examples: return
         rows=boards.history(d.store,i,images=True)
         self.suggestions.pop(i,None)
         self.waiting.pop(i,None)
         if not rows or rows[-1]['author']=='我': return
+        batch=reply_lessons.initial(rows[-2:],set(),examples)
+        if reply_lessons.match(batch,examples):
+            self.suggestions[i]=(rows[-1]['id'],rows[-1]['body'],None)
+            if d.current==i: self.select(d.store.chat(i))
+            return
+        if not rules: return
         self.waiting[i]=(d.generation,rows[-6:],rules)
         if not self.planning: self.plan_next()
 
@@ -93,8 +102,8 @@ class Composer:
         QTimer.singleShot(250,d.root,self.plan_next)
 
     def handle(self):
-        from action_ui import open_action
-        if not self.pending: return open_action(self.desk)
+        from context_reply_ui import open_reply
+        if not self.pending: return open_reply(self.desk)
 
     @staticmethod
     def company_project(chat):

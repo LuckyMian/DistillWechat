@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import Mock,patch
 
 from app import Desk,QWidget,application
+import action_ui
 import habits
 import memory_ui
 import shadow_reply
@@ -11,6 +12,46 @@ import wx_memory as mem
 
 
 class TwinTest(unittest.TestCase):
+    def test_reply_context_teach_and_reuse(self):
+        import json
+        import reply_lessons
+        from desktop import Table
+        from PySide6.QtCore import Qt,QTimer
+        from PySide6.QtWidgets import QPushButton,QPlainTextEdit,QLineEdit
+        self.s.ingest(self.i,[('甲','你好'),('甲','文山配楼.docx10.8M微信电脑版'),('甲','@云天明')],'窗口 OCR')
+        def click(text):
+            next(b for b in win.findChildren(QPushButton) if b.text()==text).click()
+        with patch('context_reply_ui.threading') as threads,patch('assistant_actions.deepseek') as cloud, \
+                patch('localai.ask',return_value=json.dumps(dict(names=['云天明'],reason='点名并发文件',reply='已收到'))) as ask:
+            threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
+            win=self.d.composer.handle()
+            table=win.findChild(Table)
+            self.assertEqual(table.topLevelItemCount(),3)
+            click('清空勾选')
+            for n in (1,2): table.topLevelItem(n).setCheckState(0,Qt.Checked)
+            edit=next(e for e in win.findChildren(QPlainTextEdit) if not e.isReadOnly())
+            edit.setPlainText('这种@云天明就是找我，文件发给我的，可以回复 已收到文件xxx，稍后会查看')
+            click('教千问并拟回复')
+            win.findChild(QTimer).timeout.emit()
+            self.assertNotIn('你好',ask.call_args.args[1])
+            self.assertEqual(win.findChild(QLineEdit).text(),'已收到文件文山配楼.docx，稍后会查看')
+            win.reject()
+            self.s.ingest(self.i,[('乙','@云天明'),('乙','新版.pdf2.1MB微信电脑版')],'窗口 OCR')
+            self.d.running=True
+            self.d.composer.observe(self.i)
+            self.assertIn(self.i,self.d.composer.suggestions)
+            win=self.d.composer.handle()
+            click('放入回复框')
+            self.assertEqual(self.d.composer.edit.text(),'已收到文件新版.pdf，稍后会查看')
+            ask.assert_called_once()
+            cloud.assert_not_called()
+        rows=[dict(r) for r in task_boards.history(self.s,self.i)[-2:]]
+        rules=task_boards.settings(self.s,self.i)['reply_examples']
+        rows[0]['body']='@云天明明'
+        self.assertIsNone(reply_lessons.match(rows,rules))
+        rows[0].update(body='@云天明',author='丙')
+        self.assertIsNone(reply_lessons.match(rows,rules))
+
     def test_conversational_document_lesson(self):
         import assistant_actions as a
         import json
@@ -26,7 +67,7 @@ class TwinTest(unittest.TestCase):
                     addressed=True,aliases=['云天明'],detail='配楼建模照片')
         with patch('action_ui.threading') as threads,patch('localai.ask',return_value=json.dumps(answer)):
             threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
-            win=self.d.composer.handle()
+            win=action_ui.open_action(self.d)
             timer=win.findChild(QTimer)
             timer.timeout.emit()
             def click(name):
@@ -82,7 +123,7 @@ class TwinTest(unittest.TestCase):
         with patch('assistant_actions.cli',return_value='dsh'),patch('assistant_actions.deepseek') as run,patch('action_ui.confirm',return_value=False) as ask:
             with patch('action_ui.threading') as threads:
                 threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
-                win=self.d.composer.handle()
+                win=action_ui.open_action(self.d)
                 timer=win.findChild(QTimer)
                 timer.timeout.emit()
                 btn=next(b for b in win.findChildren(QPushButton) if b.text()=='执行任务')
