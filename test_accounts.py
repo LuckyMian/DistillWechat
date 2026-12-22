@@ -17,6 +17,22 @@ class AccountTests(unittest.TestCase):
             (x,y,w,h),_=placement((-1920,-8,0,1088),(-1920,0,0,1040),1.5,1280,closed)
             self.assertTrue(-1920<=x<x+w<=0 and 0<=y<y+h<=1040)
 
+    def test_dock_stays_above_wechat_without_stealing_focus(self):
+        from unittest.mock import patch
+        import wechat_dock as dock
+        with patch.object(dock.gui,'GetForegroundWindow',return_value=44), \
+                patch.object(dock.gui,'GetWindowLong',return_value=0) as style, \
+                patch.object(dock.gui,'GetWindow',return_value=33) as above:
+            self.assertEqual(dock.stack_after(11,22),33)
+            above.return_value=22
+            self.assertIsNone(dock.stack_after(11,22))
+            above.return_value=33
+            self.assertEqual(dock.stack_after(11,22),33)
+            style.side_effect=lambda h,_:dock.c.WS_EX_TOPMOST if h==11 else 0
+            self.assertEqual(dock.stack_after(11,22),dock.c.HWND_TOPMOST)
+            style.side_effect=lambda h,_:dock.c.WS_EX_TOPMOST if h==22 else 0
+            self.assertEqual(dock.stack_after(11,22),dock.c.HWND_NOTOPMOST)
+
     def test_dock_controls_and_lifecycle(self):
         from unittest.mock import patch
         from app import Desk,application,QWidget
@@ -26,6 +42,7 @@ class AccountTests(unittest.TestCase):
                 patch.object(dock,'same',return_value=True) as same, \
                 patch.object(dock.gui,'IsWindowVisible',return_value=True), \
                 patch.object(dock.gui,'IsIconic',return_value=False) as iconic, \
+                patch.object(dock,'stack_after',return_value=None), \
                 patch.object(dock.win32api,'GetAsyncKeyState',return_value=0) as mouse, \
                 patch.object(dock,'window_info',return_value=((100,100,900,800),(0,0,2560,1400),1)) as info, \
                 patch.object(dock.gui,'SetWindowPos') as move:
@@ -36,16 +53,22 @@ class AccountTests(unittest.TestCase):
                 panel.show()
                 self.assertEqual(root.windowType(),dock.Qt.Tool)
                 self.assertTrue(root.isVisible())
-                with patch.object(dock.QTimer,'singleShot',side_effect=lambda ms,obj,fn:fn()):
-                    panel.move_event(None,dock.MOVE_START,11,0,0,0,0)
-                    self.assertFalse(root.isVisible())
-                    panel.move_event(None,dock.MOVE_END,11,0,0,0,0)
-                self.assertTrue(root.isVisible())
                 self.assertEqual(move.call_args.args[2:6],(904,100,1280,700))
+                panel.move_event(None,dock.MOVE_START,11,0,0,0,0)
+                panel.move_event(None,dock.LOCATION_CHANGE,11,0,0,0,0)
+                self.assertTrue(panel.update_timer.isActive())
+                info.return_value=((600,80,1400,780),(0,0,2560,1400),1)
+                panel.sync()
+                self.assertTrue(root.isVisible())
+                self.assertEqual(move.call_args.args[2:6],(1404,80,1280,700))
+                self.assertTrue(move.call_args.args[-1]&dock.c.SWP_NOACTIVATE)
+                panel.move_event(None,dock.MOVE_END,11,0,0,0,0)
+                panel.sync()
+                self.assertEqual(move.call_args.args[2:6],(1404,80,1156,700))
                 info.return_value=((200,80,1000,850),(0,0,2560,1400),1)
                 mouse.return_value=0x8000
                 panel.sync()
-                self.assertFalse(root.isVisible())
+                self.assertTrue(root.isVisible())
                 mouse.return_value=0
                 panel.sync()
                 self.assertTrue(root.isVisible())

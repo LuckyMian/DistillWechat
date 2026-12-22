@@ -47,6 +47,26 @@ def window_info(hwnd):
 
 
 MOVE_START, MOVE_END = 0x000A, 0x000B  # EVENT_SYSTEM_MOVESIZESTART / END
+LOCATION_CHANGE = 0x800B  # EVENT_OBJECT_LOCATIONCHANGE
+
+
+def stack_after(host,panel):
+    """Keep the panel immediately above WeChat, within the same topmost band."""
+    def pinned(h):
+        return bool(gui.GetWindowLong(h,c.GWL_EXSTYLE)&c.WS_EX_TOPMOST)
+    top=pinned(host)
+    if top!=pinned(panel):
+        return c.HWND_TOPMOST if top else c.HWND_NOTOPMOST
+    if gui.GetForegroundWindow()==panel:
+        return None
+    above=gui.GetWindow(host,c.GW_HWNDPREV)
+    if above==panel:
+        return None
+    if not above or pinned(above)!=top:
+        return c.HWND_TOP
+    return above
+
+
 WinEventProc=ctypes.WINFUNCTYPE(None,wintypes.HANDLE,wintypes.DWORD,wintypes.HWND,
                               wintypes.LONG,wintypes.LONG,wintypes.DWORD,wintypes.DWORD)
 user32=ctypes.windll.user32
@@ -63,11 +83,13 @@ class WeChatDock(QObject):
         self.root=root=desk.root
         self.collapsed=desk.store.pref('dock_closed','0')=='1'
         self.moving=False
-        self.last_frame=None
+        self.anchor=None
         self.target=None
         self.next_find=0
-        self.foreground=None
-        self.hook=None
+        self.hooks=[]
+        self.update_timer=QTimer(self)
+        self.update_timer.setSingleShot(True)
+        self.update_timer.timeout.connect(self.sync)
         self.callback=WinEventProc(self.move_event)
         desk.floating_geometry=root.saveGeometry()
         self.width=max(1100,min(1440,root.normalGeometry().width() if root.isMaximized() else root.width()))
@@ -108,7 +130,6 @@ class WeChatDock(QObject):
 
     def show(self):
         self.controls()
-        self.root.winId()  # Allow run.ps1 to find the panel even while waiting for WeChat.
         self.sync()
         self.timer.start(60)
 
@@ -118,6 +139,7 @@ class WeChatDock(QObject):
         self.root.layout().activate()
 
     def fold(self,closed):
+        self.anchor=None
         self.collapsed=closed
         self.d.store.set('dock_closed',str(int(closed)))
         self.controls()
@@ -125,22 +147,39 @@ class WeChatDock(QObject):
 
     def watch(self,target):
         if target==self.target: return
-        if self.hook:
-            user32.UnhookWinEvent(self.hook)
-            self.hook=None
+        self.update_timer.stop()
+        for hook in self.hooks:
+            user32.UnhookWinEvent(hook)
+        self.hooks.clear()
         self.target=target
         self.moving=False
-        self.last_frame=None
-        self.foreground=None
+        self.anchor=None
         if target:
             # Out-of-context events arrive on the Qt thread. Keep polling for
             # non-interactive moves and systems where the hook is unavailable.
-            self.hook=user32.SetWinEventHook(MOVE_START,MOVE_END,None,self.callback,target[1],0,0)
+            for start,end in ((MOVE_START,MOVE_END),(LOCATION_CHANGE,LOCATION_CHANGE)):
+                hook=user32.SetWinEventHook(start,end,None,self.callback,target[1],0,0)
+                if hook: self.hooks.append(hook)
 
     def move_event(self,hook,event,hwnd,obj,child,thread,timestamp):
-        if not self.target or hwnd!=self.target[0]: return
-        self.moving=event==MOVE_START
-        QTimer.singleShot(0,self,self.sync)
+        if not self.target or hwnd!=self.target[0] or obj or child: return
+        if event!=LOCATION_CHANGE:
+            self.moving=event==MOVE_START
+        # Coalesce queued positions and only paint the latest one.
+        if not self.update_timer.isActive(): self.update_timer.start(0)
+
+    def position(self,frame,work,scale):
+        # Translate the existing surface during a drag. Reflowing the entire
+        # workspace or swapping sides every few pixels causes visible trails.
+        if self.anchor and (self.moving or win32api.GetAsyncKeyState(c.VK_LBUTTON)&0x8000):
+            old,box,right,dpi=self.anchor
+            dx,dy=frame[0]-old[0],frame[1]-old[1]
+            if scale==dpi and (dx,dy)==(frame[2]-old[2],frame[3]-old[3]):
+                x,y,w,h=box
+                return (x+dx,y+dy,w,h),right
+        box,right=placement(frame,work,scale,self.width,self.collapsed)
+        self.anchor=frame,box,right,scale
+        return box,right
 
     def sync(self):
         try:
@@ -153,29 +192,22 @@ class WeChatDock(QObject):
                 self.root.hide()
                 return
             h=self.target[0]
-            if self.moving or gui.IsIconic(h):
+            if gui.IsIconic(h):
+                self.anchor=None
                 self.root.hide()
                 return
-            frame,work,scale=window_info(h)
-            # Custom title bars can move without a system move/size event.
-            if (self.last_frame and frame!=self.last_frame and
-                    win32api.GetAsyncKeyState(c.VK_LBUTTON)&0x8000):
-                self.root.hide()
-                return
-            self.last_frame=frame
-            box,right=placement(frame,work,scale,self.width,self.collapsed)
+            box,right=self.position(*window_info(h))
             if self.collapsed:
                 self.handle.setText(('›' if right else '‹')+'\n微\n信\n副\n窗')
             hwnd=int(self.root.winId())
-            foreground=gui.GetForegroundWindow()
-            raise_panel=foreground==h and self.foreground!=h
-            self.foreground=foreground
+            after=stack_after(h,hwnd)
             x,y,r,b=gui.GetWindowRect(hwnd)
-            if (x,y,r-x,b-y)!=box or raise_panel:
+            if (x,y,r-x,b-y)!=box or after is not None:
                 flags=c.SWP_NOACTIVATE|c.SWP_NOOWNERZORDER
-                if not raise_panel: flags|=c.SWP_NOZORDER
+                if after is None: flags|=c.SWP_NOZORDER
+                if (x,y)==box[:2]: flags|=c.SWP_NOMOVE
                 if (r-x,b-y)==box[2:]: flags|=c.SWP_NOSIZE
-                gui.SetWindowPos(hwnd,c.HWND_TOP,*box,flags)
+                gui.SetWindowPos(hwnd,after or c.HWND_TOP,*box,flags)
             if not self.root.isVisible(): self.root.show()
         except (RuntimeError,win32api.error,OSError):
             self.watch(None)
