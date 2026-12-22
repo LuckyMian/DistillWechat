@@ -99,6 +99,7 @@ class Twin:
     def observe(self,i):
         if self.learn.isChecked() and self.allowed(i):
             memory.learn(self.d.store,i)
+        self.d.composer.observe(i)
 
     def history(self):
         d=self.d

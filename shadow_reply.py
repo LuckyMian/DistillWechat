@@ -169,7 +169,7 @@ def draft(rows, memories, ask=None, profile=''):
         custom=[m['风格'] for m in styles if generic(m['风格']) and relevant(m['风格'],intent)]
         schema={**SCHEMA,'properties':{**SCHEMA['properties'],'text':{
             'type':'string','enum':list(dict.fromkeys(custom+choices))}}}
-    raw=ask(prompt,schema) if ask else localai.ask('qwen3:4b',prompt,schema=schema)
+    raw=ask(prompt,schema) if ask else localai.ask('qwen3:8b',prompt,schema=schema)
     try:
         result=json.loads(raw)
     except (ValueError,TypeError):

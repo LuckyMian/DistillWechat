@@ -1,4 +1,6 @@
 """Desktop reply composer. Drafts live only for this process."""
+import queue
+import threading
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QLineEdit, QMessageBox
 
@@ -13,6 +15,10 @@ class Composer:
         self.drafts = {}
         self.current = None
         self.pending = False
+        self.suggestions={}
+        self.waiting={}
+        self.results=queue.Queue()
+        self.planning=False
         bar = panel(desk.entries.parentWidget().layout(),True)
         self.edit = QLineEdit()
         self.edit.setClearButtonEnabled(True)
@@ -21,6 +27,7 @@ class Composer:
         self.organize = button(bar,'整理上下文',self.show_revisions)
         self.organize.setToolTip('整理最近 60 条正文和图片，预览修改意见，确认后发送到本群')
         self.organize.hide()
+        self.assist=button(bar,'替我处理',self.handle)
         button(bar,'像我回复',lambda:desk.twin.generate(selected=True))
         self.submit = button(bar,'发送到微信',self.send,True)
         self.edit.returnPressed.connect(self.send)
@@ -32,6 +39,11 @@ class Composer:
 
     def select(self, chat):
         self.organize.setVisible(self.company_project(chat))
+        self.assist.setEnabled(bool(chat and chat['cat']!='不监控') and not self.pending)
+        suggestion=self.suggestions.get(chat['id']) if chat else None
+        self.assist.setText('替我处理 · 1' if suggestion else '替我处理')
+        self.assist.setToolTip(suggestion[2]['tool']+' · '+suggestion[2]['goal'] if suggestion else
+                               '选择消息，让千问判断任务、调用工具或拟回复')
         key = (chat['id'],chat['name']) if chat and chat['cat']!='不监控' else None
         if key != self.current:
             self.current = key
@@ -39,6 +51,48 @@ class Composer:
         self.edit.setEnabled(bool(key) and not self.pending)
         self.edit.setPlaceholderText(f'回复「{key[1]}」 · 回车确认发送' if key else '请选择允许监控的会话')
         self.submit.setEnabled(bool(key and self.edit.text().strip()) and not self.pending)
+
+    def observe(self,i):
+        import task_boards as boards
+        d=self.desk
+        if not d.running or not d.twin.allowed(i): return
+        rules=boards.settings(d.store,i).get('routes',[])
+        if not rules: return
+        rows=boards.history(d.store,i,images=True)
+        self.suggestions.pop(i,None)
+        self.waiting.pop(i,None)
+        if not rows or rows[-1]['author']=='我': return
+        self.waiting[i]=(d.generation,rows[-6:],rules)
+        if not self.planning: self.plan_next()
+
+    def plan_next(self):
+        import assistant_actions as actions
+        import task_boards as boards
+        d=self.desk
+        if self.planning:
+            if self.results.empty():
+                QTimer.singleShot(250,d.root,self.plan_next)
+                return
+            i,gen,row,rules,result=self.results.get_nowait()
+            self.planning=False
+            if (result and d.running and gen==d.generation and i not in self.waiting
+                    and d.twin.allowed(i) and rules==boards.settings(d.store,i).get('routes',[])
+                    and boards.history(d.store,i,images=True)[-1:]==[row]):
+                self.suggestions[i]=(row['id'],row['body'],result)
+                if d.current==i: self.select(d.store.chat(i))
+        if not self.waiting: return
+        i,(gen,rows,rules)=self.waiting.popitem()
+        self.planning=True
+        def run():
+            try: result=actions.plan(rows[-1:],rows[:-1],rules)
+            except Exception: result=None
+            self.results.put((i,gen,rows[-1],rules,result))
+        threading.Thread(target=run,daemon=True).start()
+        QTimer.singleShot(250,d.root,self.plan_next)
+
+    def handle(self):
+        from action_ui import open_action
+        if not self.pending: return open_action(self.desk)
 
     @staticmethod
     def company_project(chat):

@@ -75,17 +75,25 @@ def show_context(d,send):
 
 
 def open_lessons(board):
+    from action_ui import open_action
     d=board.d
     store=d.store
     i=d.current
     chat=store.chat(i)
-    if not chat or chat['cat']!=boards.INTERNAL:
-        d.status('请先选择内部项目群，再教千问整理修改清单')
-        board.note.setText('上下文教学仅用于内部项目群的修改清单')
+    if not chat or not d.twin.allowed(i):
+        d.status('请选择允许监控的会话')
         return
+    if chat['cat']!=boards.INTERNAL:
+        return open_action(d)
     win,layout=dialog(d.root,'教千问 8B · '+chat['name'])
     win.resize(940,650)
-    label(layout,'本群上下文知识库','heading')
+    title=panel(layout,True)
+    label(title,'本群上下文知识库','heading',1)
+    def handle():
+        batch=[rows[rid] for rid in selection()]
+        if batch: open_action(d,batch,win)
+        else: note.setText('请先选择要处理的消息')
+    button(title,'教处理方式 / 调用工具',handle,True)
     bar=panel(layout,True)
     label(bar,'勾选多条消息可合并为一条教学。未勾选时可用 Ctrl 或 Shift 多选。',stretch=1)
     rows={r['id']:r for r in boards.history(store,i,images=True)}

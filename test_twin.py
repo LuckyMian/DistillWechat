@@ -11,6 +11,53 @@ import wx_memory as mem
 
 
 class TwinTest(unittest.TestCase):
+    def test_assistant_document_review(self):
+        import assistant_actions as a
+        from PySide6.QtWidgets import QPushButton,QPlainTextEdit
+        from PySide6.QtCore import QTimer
+        from zipfile import ZipFile
+        file=self.s.home/'测试.docx'
+        with ZipFile(file,'w') as z:
+            z.writestr('word/document.xml','<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:t>改标题</w:t></w:p>')
+        self.s.archive(self.i,file)
+        self.s.ingest(self.i,[('甲','测试.docx10.8M微信电脑版')],'窗口 OCR')
+        rows=task_boards.history(self.s,self.i,images=True)
+        state={}
+        a.teach(state,rows,a.CLI,'提取修改要求','读附件')
+        task_boards.save(self.s,self.i,state)
+        self.assertEqual(a.plan([dict(id=100,body='新.docx')],[],state['routes'])['tool'],a.CLI)
+        self.d.boards.token='test'
+        with patch('assistant_actions.cli',return_value='dsh'),patch('assistant_actions.deepseek') as run,patch('action_ui.confirm',return_value=False) as ask:
+            with patch('action_ui.threading') as threads:
+                threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
+                win=self.d.composer.handle()
+                timer=win.findChild(QTimer)
+                timer.timeout.emit()
+                btn=next(b for b in win.findChildren(QPushButton) if b.text()=='执行任务')
+                btn.click()
+                timer.timeout.emit()
+            self.assertIn('改标题',win.findChild(QPlainTextEdit).toPlainText())
+            ask.assert_not_called()
+            btn.click()
+            ask.assert_called_once()
+            run.assert_not_called()
+            win.reject()
+
+    def test_assistant_boundaries(self):
+        import assistant_actions as a
+        job=dict(target='怎么改',memories=[],profile='',rows=[])
+        with patch('localai.ask',return_value='{"text":"标题改蓝色，对吗？"}') as ask:
+            self.assertIn('蓝色',a.compose(job,'核对修改','','怎么改','改成蓝色')['text'])
+            self.assertIn('改成蓝色',ask.call_args.args[1])
+        with patch('localai.ask',return_value='{"tool":"shell","goal":"x","why":"y"}'):
+            with self.assertRaises(ValueError):
+                a.plan([dict(id=1,body='hello',author='甲')],[],[])
+        with patch('assistant_actions.cli',return_value='dsh'),patch('subprocess.run',return_value=Mock(returncode=0,stdout='ok')) as run:
+            self.assertEqual(a.deepseek('private text','test'),'ok')
+            self.assertEqual(run.call_args.kwargs['input'],'private text')
+            self.assertNotIn('private text',run.call_args.args[0])
+            self.assertIn('read-only',run.call_args.args[0])
+
     def setUp(self):
         self.qt=application()
         tmp=tempfile.TemporaryDirectory()
