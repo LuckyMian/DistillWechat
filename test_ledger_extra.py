@@ -16,33 +16,55 @@ class LedgerCaptureTests(unittest.TestCase):
     def collect(self,rows):
         return self.store.ingest(self.chat,rows,'窗口 OCR')
 
-    def test_global_dedup_is_reversible_and_protects_reviewed_messages(self):
+    def test_scan_button_covers_all_chats_and_protects_reviewed_messages(self):
         from app import Desk,QWidget,application
         qt=application()
         root=QWidget()
         desk=Desk(root,self.store.home)
         self.addCleanup(desk.store.db.close)
         self.addCleanup(root.close)
-        self.assertTrue(desk.dedup.isChecked())
+        self.assertEqual(desk.dedup.text(),'一键去重')
+        desk.work=lambda fn,finish,**kwargs:finish(fn())
         second=self.store.add('另一个群')
         stamp='2026-12-21 14:30'
         for chat in (self.chat,second):
-            self.store.ingest(chat,[('','请核对两套方案',stamp),('小张','请核对两套方案',stamp)],'窗口 OCR')
-            self.assertEqual([r['author'] for r in self.store.rows(chat)],['小张'])
-        desk.dedup.click()
-        self.assertEqual(self.store.pref('dedup'),'0')
-        for chat in (self.chat,second):
+            self.store.ingest(chat,[('','请核对 两套方案',stamp),('小张','请核对两套方案',stamp)],'窗口 OCR')
             self.assertEqual(len(self.store.rows(chat)),2)
         desk.dedup.click()
         self.assertEqual(desk.entries.topLevelItemCount(),1)
-        self.assertEqual(dict(self.store.duplicate_counts()),{self.chat:1,second:1})
+        self.assertIn('新增折叠 2 条',desk.note.text())
+        for chat in (self.chat,second):
+            self.assertEqual([r['author'] for r in self.store.rows(chat)],['小张'])
+        desk.dedup.click()
+        self.assertIn('新增折叠 0 条',desk.note.text())
         self.assertEqual(self.store.db.execute('select count(*) from entries').fetchone()[0],4)
         with self.store.db:
             self.store.db.execute('UPDATE entries SET done=1 WHERE chat=? AND author=?',(self.chat,'待核对'))
             self.store.db.execute("INSERT INTO personal SELECT id,'保留' FROM entries WHERE chat=? AND author='待核对'",(second,))
-        self.assertFalse(self.store.duplicate_counts())
+        self.assertEqual(self.store.scan_duplicates(),([],0,0))
         self.assertEqual(len(self.store.rows(second)),2)
         self.assertEqual(len(self.store.rows(self.chat)),2)
+
+    def test_scan_mention_spacing_preview_and_recapture(self):
+        stamp='2026-12-22 15:58'
+        self.collect([('甲','@小张 @Lin 新的建筑和景观模型',stamp),('甲','@小张@Lin新的建筑和景观模型',stamp),
+                      ('乙','@小张UI做了吗',stamp),('乙','@小张\u2005UI做了吗',stamp)])
+        self.store.ingest(self.chat,'甲：@小张@Lin新的...','列表摘要',stamp='2026-12-22 16:02:37')
+        from unittest.mock import patch
+        with patch('ledger.now',return_value='2026-12-22 16:24:59'):
+            self.collect([('甲','@小张\u2005\u2005@Lin\u2005新的建筑和景观模型')])
+        self.assertEqual(self.store.scan_duplicates(),([self.chat],4,4))
+        self.assertEqual([r['body'] for r in self.store.rows(self.chat)],['@小张 @Lin 新的建筑和景观模型','@小张UI做了吗'])
+        with self.store.db:
+            self.store.db.execute('DELETE FROM entries WHERE body=?',('@小张UI做了吗',))
+        self.assertEqual(len(self.store.rows(self.chat)),2)
+
+    def test_scan_preserves_ambiguous_preview_and_numbers(self):
+        stamp='2026-12-22 15:58'
+        self.collect([('甲',t,stamp) for t in ('核对会议时间版本1','核对会议时间版本2','尺寸12 34','尺寸1234','收到','收到')])
+        self.store.ingest(self.chat,'甲：核对会议时间…','列表摘要',stamp=stamp)
+        self.assertEqual(self.store.scan_duplicates(),([],0,0))
+        self.assertEqual(len(self.store.rows(self.chat)),7)
 
     def test_dedup_preserves_repeats_and_distinct_times(self):
         stamp='2026-12-21 14:30'

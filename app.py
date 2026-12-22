@@ -65,23 +65,39 @@ class Desk:
         self.thumbnails={}
         self.refresh()
         self.status('监控时可双向联动会话。选择聊天可能标为已读。')
-        if not self.store.pref('dedup'): self.toggle_dedup()
         QTimer.singleShot(100,root,self.pump)
         QTimer.singleShot(500,root,self.tick)
 
-    def toggle_dedup(self):
-        enabled=self.dedup.isChecked()
-        self.store.set('dedup','1' if enabled else '0')
-        counts=self.store.duplicate_counts()
-        self.details()
-        failures=0
-        for chat,_ in counts:
-            try: self.store.report(chat)
-            except OSError: failures+=1
-        action='已折叠' if enabled else '已恢复显示'
-        message=f'全局去重 · 已扫描当前账号全部本地会话，{action} {sum(n for _,n in counts)} 条重复记录，涉及 {len(counts)} 个会话。'
-        if failures: message+=f' {failures} 份整理文档更新失败。'
-        self.status(message)
+    def scan_duplicates(self):
+        self.dedup.setEnabled(False)
+        self.dedup.setText('扫描中…')
+        home=self.store.home
+        def scan():
+            store=Store(home)
+            try:
+                chats,added,total=store.scan_duplicates()
+                failures=0
+                for chat in chats:
+                    try: store.report(chat)
+                    except OSError: failures+=1
+                return f'扫描完成 · 本次新增折叠 {added} 条，累计折叠 {total} 条，涉及 {len(chats)} 个会话。'+(
+                    f' {failures} 份整理文档更新失败。' if failures else '')
+            finally: store.db.close()
+        def run():
+            try: return scan()
+            except Exception as exc: return '去重扫描失败 · '+str(exc)
+        def finish(message):
+            self.dedup.setEnabled(True)
+            self.dedup.setText('一键去重')
+            self.dedup.setToolTip(message)
+            self.details()
+            self.status(message)
+        def start():
+            if self.busy:
+                QTimer.singleShot(150,self.root,start)
+                return
+            self.work(run,finish,quiet=True)
+        start()
 
     def check_frame(self):
         self.work(lambda:frame_stats(self.capture),self.status)

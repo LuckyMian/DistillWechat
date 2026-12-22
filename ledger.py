@@ -81,6 +81,52 @@ def parse_lines(text,source,author,stamp):
                     except ValueError: pass
             yield t,a,line
 
+def capture_text(text):
+    # WeChat inserts U+2005 after mentions. Preserve boundaries in numbers and Latin words.
+    text=re.sub(r'[\u200b\ufeff]','',text).strip()
+    text=re.sub(r'(?<=[A-Za-z0-9])\s+(?=[A-Za-z0-9])',' ',text)
+    return re.sub(r'(?<![A-Za-z0-9])\s+|\s+(?![A-Za-z0-9])','',text)
+
+
+def scan_matches(rows):
+    """Rows are ordered by chat, then by evidence quality. Never merge across chats."""
+    from itertools import groupby
+    from collections import defaultdict
+    for _,group in groupby(rows,key=lambda r:r['chat']):
+        bodies=defaultdict(list)
+        prefixes=defaultdict(list)
+        for row in group:
+            text=capture_text(row['body'])
+            if not text or row['seconds'] is None: continue
+            if row['source'].startswith('列表摘要'):
+                author,sep,body=text.replace('：',':',1).partition(':')
+                if not sep: author,body='',text
+                prefix=body.endswith(('…','...'))
+                if prefix: body=body.rstrip('.…')
+                if len(body)<6: continue
+                candidates=[p for p,full in prefixes[body[:6]]
+                            if (not author or author==capture_text(p['author']))
+                            and abs(row['seconds']-p['seconds'])<=600
+                            and (full.startswith(body) if prefix else full==body)]
+                if not row['protected'] and len(candidates)==1:
+                    yield row['id'],candidates[0]['id']
+                continue
+            ordinal=(row['key'] or '').partition(':')[2]
+            bucket=bodies[text,ordinal]
+            matches=[]
+            if not row['protected']:
+                for p in bucket:
+                    if row['author']!=p['author'] and not (row['author']=='待核对' and p['author']!='我'): continue
+                    gap=abs(row['seconds']-p['seconds'])
+                    if not gap or (row['undated'] and not p['undated'] and gap<=(86400 if len(text)>=16 else 600)):
+                        matches.append(p)
+            if len(matches)==1:
+                yield row['id'],matches[0]['id']
+            else:
+                bucket.append(row)
+                prefixes[text[:6]].append((row,text))
+
+
 class Store:
     def __init__(self, home):
         self.home = Path(home)
@@ -134,11 +180,21 @@ class Store:
                     (e.author<>p.author OR (e.author=p.author AND e.id>p.id)))
               )
           );
+        CREATE TABLE IF NOT EXISTS scan_duplicates(entry INTEGER PRIMARY KEY, keeper INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS scan_keeper ON scan_duplicates(keeper);
+        CREATE TRIGGER IF NOT EXISTS forget_scan AFTER DELETE ON entries BEGIN
+            DELETE FROM scan_duplicates WHERE entry=OLD.id OR keeper=OLD.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS revise_scan AFTER UPDATE OF body,author,stamp,source ON entries BEGIN
+            DELETE FROM scan_duplicates WHERE entry=OLD.id OR keeper=OLD.id;
+        END;
         CREATE TEMP VIEW visible_entries AS SELECT e.* FROM entries e
           WHERE e.source='人工核对' OR (NOT is_group_notice(e.body) AND (
              coalesce((SELECT v FROM prefs WHERE k='dedup'),'1')='0'
              OR (NOT EXISTS(SELECT 1 FROM duplicate_images d WHERE d.id=e.id)
-                 AND NOT EXISTS(SELECT 1 FROM duplicate_text d WHERE d.id=e.id))));
+                 AND NOT EXISTS(SELECT 1 FROM duplicate_text d WHERE d.id=e.id)
+                 AND (e.done OR EXISTS(SELECT 1 FROM personal WHERE entry=e.id)
+                      OR NOT EXISTS(SELECT 1 FROM scan_duplicates WHERE entry=e.id)))));
         CREATE TABLE IF NOT EXISTS large_images(chat INTEGER,marker TEXT,asset_key TEXT,
             PRIMARY KEY(chat,marker));
         CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY,chat INTEGER,stamp TEXT,path TEXT,source TEXT,key TEXT,UNIQUE(chat,key));
@@ -152,10 +208,24 @@ class Store:
         return row[0] if row else default
     def set(self,k,v):
         with self.db: self.db.execute('INSERT OR REPLACE INTO prefs VALUES(?,?)',(k,v))
-    def duplicate_counts(self):
-        return self.db.execute('''SELECT chat,count(*) FROM (
-            SELECT * FROM duplicate_images UNION SELECT * FROM duplicate_text
-        ) GROUP BY chat''').fetchall()
+    def scan_duplicates(self):
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            before=self.db.execute('SELECT count(*) FROM visible_entries').fetchone()[0]
+            self.db.execute("INSERT OR REPLACE INTO prefs VALUES('dedup','1')")
+            self.db.execute('DELETE FROM scan_duplicates')
+            rows=self.db.execute("""SELECT *,unixepoch(stamp) seconds,source LIKE '%采集时间%' undated,
+                (done OR EXISTS(SELECT 1 FROM personal WHERE entry=e.id)) protected
+                FROM visible_entries e WHERE source LIKE '窗口 OCR%' OR source LIKE '列表摘要%'
+                ORDER BY chat,source LIKE '列表摘要%',protected DESC,undated,author='待核对',id""")
+            pairs=list(scan_matches(rows))
+            self.db.executemany('INSERT INTO scan_duplicates VALUES(?,?)',pairs)
+            counts=self.db.execute('''SELECT chat,count(*) FROM (
+                SELECT * FROM duplicate_images UNION SELECT * FROM duplicate_text
+                UNION SELECT chat,id FROM entries JOIN scan_duplicates ON id=entry
+            ) GROUP BY chat''').fetchall()
+            after=self.db.execute('SELECT count(*) FROM visible_entries').fetchone()[0]
+        return [r[0] for r in counts],max(0,before-after),sum(r[1] for r in counts)
     def chat(self,i):
         return self.db.execute('SELECT * FROM chats WHERE id=?',(i,)).fetchone()
     def add(self,name,cat=None):
