@@ -1,0 +1,146 @@
+"""Review a conversation in order and teach a local project-specific example."""
+import queue
+import threading
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QComboBox,QLineEdit,QPlainTextEdit
+
+from chat_media import marker_key
+import context_knowledge as knowledge
+from desktop import Table,button,combo,dialog,label,panel
+import task_boards as boards
+import revisions
+
+
+def open_lessons(board):
+    d=board.d
+    store=d.store
+    i=d.current
+    chat=store.chat(i)
+    if not chat or chat['cat']!=boards.INTERNAL:
+        d.status('请先选择内部项目群，再教千问整理修改清单')
+        board.note.setText('上下文教学仅用于内部项目群的修改清单')
+        return
+    win,layout=dialog(d.root,'教千问 8B · '+chat['name'])
+    win.resize(940,650)
+    label(layout,'本群上下文知识库','heading')
+    label(layout,'选择原消息并说明如何理解。先登记需求，再把完成回复指向该需求。每张修改图可单独登记。')
+    rows={r['id']:r for r in boards.history(store,i,images=True)}
+    table=Table(layout,[('时间',140),('发言人',110),('原消息',250),('已教类型',95),('清单内容',220)],2)
+    source=label(layout,'')
+    source.setWordWrap(True)
+    line=panel(layout,True)
+    kind=combo(line,knowledge.KINDS,'需求')
+    target=QComboBox()
+    line.addWidget(target,1)
+    answer=QLineEdit()
+    answer.setPlaceholderText('要登记的具体要求，例如「今天下班前交付新版建筑模型」')
+    answer.setMaxLength(60)
+    line.addWidget(answer,1)
+    reason=QLineEdit()
+    reason.setMaxLength(300)
+    reason.setPlaceholderText('教它判断依据，例如「问能否按时交付是提出需求，处理完了只回应前一项」')
+    layout.addWidget(reason)
+    note=label(layout,'')
+    note.setWordWrap(True)
+    actions=panel(layout,True)
+    def fields():
+        target.setVisible(kind.currentText()=='完成回复')
+        answer.setVisible(kind.currentText() in ('需求','图片修改'))
+    kind.currentTextChanged.connect(fields)
+    def select():
+        r=rows.get(table.selected_id())
+        if not r: return
+        lessons=boards.settings(store,i).get('lessons',{})
+        saved=lessons.get(str(r['id']),{})
+        source.setText('原消息  '+r['body'][:240])
+        target.clear()
+        target.addItem('请选择这条回复完成了哪项需求',None)
+        for rid,other in rows.items():
+            if rid==r['id']: break
+            l=lessons.get(str(rid))
+            if l and l['kind'] in ('需求','图片修改'):
+                target.addItem(other['stamp'][:16]+'  '+l['answer'],str(rid))
+        target.setCurrentIndex(max(0,target.findData(saved.get('target',''))))
+        kind.setCurrentText(saved.get('kind','图片修改' if marker_key(r['body']) else '需求'))
+        answer.setText(saved.get('answer',''))
+        reason.setText(saved.get('reason',''))
+        fields()
+    def reload(rid):
+        lessons=boards.settings(store,i).get('lessons',{})
+        table.clear()
+        for key,r in rows.items():
+            saved=lessons.get(str(key),{})
+            table.append((r['stamp'][:16],r['author'],r['body'],saved.get('kind',''),saved.get('answer','')),key)
+        if rows: table.reveal(rid if rid in rows else next(reversed(rows)))
+        note.setText(f'已保存 {len(lessons)} 条教学。仅在本机、本群使用，保存时同步更新本地清单，不发送消息。')
+    def save(remove=False):
+        rid=table.selected_id()
+        if rid not in rows: return
+        state=boards.settings(store,i)
+        before=[it.copy() for it in state.get('items',[])]
+        try:
+            if remove:
+                if str(rid) not in state.get('lessons',{}): return
+                knowledge.teach(state,rows[rid],'忽略')
+                state['lessons'].pop(str(rid))
+            else:
+                knowledge.teach(state,rows[rid],kind.currentText(),answer.text(),reason.text(),target.currentData())
+        except ValueError as exc:
+            note.setText(str(exc))
+            return
+        after=state['items']
+        for n in range(max(len(before),len(after))):
+            boards.record(state,n+1,before[n] if n<len(before) else None,
+                          after[n] if n<len(after) else None,'上下文教学')
+        board.epoch+=1
+        board.outbox.pop(i,None)
+        boards.save(store,i,state)
+        board.refresh()
+        reload(rid)
+    def preview():
+        r=rows.get(table.selected_id())
+        media=store.linked_media(i,r['body']) if r else None
+        if media: d.preview_image(media,win)
+        else: note.setText('请选中已归档的图片消息')
+    def try_read():
+        rid=table.selected_id()
+        if rid not in rows: return
+        batch=list(rows.values())[:list(rows).index(rid)+1][-12:]
+        job=boards.plan(store,i,True)
+        if not job: return
+        job['images']=boards.image_paths(store,i,batch)
+        reply=queue.Queue()
+        result,body=dialog(win,'本机千问 8B · 上下文试读')
+        result.resize(670,460)
+        label(body,f'截至所选消息的 {len(batch)} 条正文 · 已教内容按你的标注处理，其他消息由本地模型判断。')
+        output=QPlainTextEdit()
+        output.setReadOnly(True)
+        output.setPlainText('正在读取标注和上下文…')
+        body.addWidget(output,1)
+        label(body,'试读不修改清单，也不会发到群里。')
+        def run():
+            try:
+                items=knowledge.analyze([],batch,job,[])
+                reply.put(revisions.render(items) or '未识别出可登记的需求。')
+            except Exception as exc:
+                reply.put('试读失败 · '+str(exc)[:150])
+        timer=QTimer(result)
+        def poll():
+            if not reply.empty():
+                timer.stop()
+                output.setPlainText(reply.get_nowait())
+        timer.timeout.connect(poll)
+        timer.start(150)
+        result.open()
+        threading.Thread(target=run,daemon=True).start()
+    table.itemSelectionChanged.connect(select)
+    button(actions,'查看图片',preview)
+    button(actions,'试读上下文',try_read)
+    button(actions,'移除教学和对应登记',lambda:save(True))
+    actions.addStretch()
+    button(actions,'保存教学并更新清单',save,True)
+    button(actions,'关闭',win.accept)
+    selected=d.entries.selected_id()
+    reload(int(selected) if selected else None)
+    win.open()
+    return win

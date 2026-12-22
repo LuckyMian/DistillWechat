@@ -387,6 +387,7 @@ def build_ui(d):
     button(actions,'录入 / 粘贴',d.paste,True)
     button(actions,'导入 TXT',d.load)
     button(actions,'补采历史',d.request_history)
+    button(actions,'教千问',lambda:d.boards.teach())
     button(actions,'完成 / 恢复',d.done)
     button(actions,'删除记录',d.remove)
     d.query = QLineEdit()

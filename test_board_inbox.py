@@ -14,6 +14,94 @@ def accept(prompt, schema):
 
 
 class BoardInbox(unittest.TestCase):
+    def test_local_teaching_replay_and_scope(self):
+        import context_knowledge as knowledge
+        i=self.store.add('内部设计群',boards.INTERNAL)
+        self.store.ingest(i,[('甲','模型今天下班前能处理完给我吗'),('乙','处理完了'),
+                             ('甲','[图片] 123456789abc'),('甲','[图片] abcdef123456')],'窗口 OCR')
+        rows=boards.history(self.store,i,images=True)
+        state={}
+        knowledge.teach(state,rows[0],'需求','下班前交付模型','交付问句是需求')
+        knowledge.teach(state,rows[1],'完成回复',target=rows[0]['id'])
+        knowledge.teach(state,rows[2],'图片修改','补齐入口模型')
+        knowledge.teach(state,rows[3],'图片修改','补齐假山模型')
+        boards.save(self.store,i,state)
+        job=boards.plan(self.store,i,True)
+        with patch('localai.ask',side_effect=AssertionError):
+            items,_=boards.run(job)
+        self.assertEqual(items,state['items'])
+        self.assertEqual([r[1] for r in items],['完成','待改','待改'])
+        self.assertEqual(items[0][3],'乙')
+        self.assertFalse(boards.commit(self.store,job,(items,[])))
+        self.store.ingest(i,[('甲','新模型今天能处理完吗')],'窗口 OCR')
+        with patch('localai.ask',return_value='{"修改":[]}') as local:
+            boards.run(boards.plan(self.store,i))
+            self.assertEqual(local.call_args.args[0],'qwen3:8b')
+            self.assertIn('交付问句是需求',local.call_args.args[1])
+            examples=json.loads(local.call_args.args[1].splitlines()[0])
+            self.assertNotIn('补齐假山模型',str(examples))
+        other=self.store.add('其他群',boards.INTERNAL)
+        self.store.ingest(other,[('甲','新模型今天能处理完吗')],'窗口 OCR')
+        self.assertFalse(boards.plan(self.store,other)['lessons'])
+        with patch('localai.ask',return_value='{"修改":[]}') as cloud:
+            boards.run(boards.plan(self.store,i),ask=cloud)
+            self.assertNotIn('交付问句是需求',cloud.call_args.args[0])
+
+    def test_teaching_corrections(self):
+        import context_knowledge as knowledge
+        state={}
+        a=dict(id=1,author='甲',body='入口改高')
+        b=dict(id=2,author='乙',body='处理完了')
+        knowledge.teach(state,a,'需求','提高入口')
+        knowledge.teach(state,b,'完成回复',target=1)
+        self.assertEqual(knowledge.examples(state['lessons'],'处理完了')[0][0],'入口改高')
+        self.assertFalse(knowledge.examples(state['lessons'],'天气晴朗'))
+        knowledge.teach(state,a,'需求','调整入口高度')
+        self.assertEqual(state['lessons']['2']['answer'],'调整入口高度')
+        with self.assertRaises(ValueError): knowledge.teach(state,a,'忽略')
+        knowledge.teach(state,b,'忽略')
+        self.assertEqual(state['items'][0][1],'待改')
+        knowledge.teach(state,a,'忽略')
+        self.assertEqual(state['items'],[])
+
+    def test_local_image_annotations_and_completion(self):
+        i=self.store.add('建筑设计',boards.INTERNAL)
+        self.store.ingest(i,[('甲','新的建筑模型可以今天下班前处理完给我吗'),
+                             ('乙','处理完了'),('甲','[图片] 123456789abc'),
+                             ('甲','[图片] abcdef123456')],'窗口 OCR')
+        job=boards.plan(self.store,i,True)
+        job['images']={r['id']:'sample' for r in job['selected'][-2:]}
+        output=json.dumps({'修改':[{'消息':n,'要求':text,'替换编号':0} for n,text in
+            [(1,'交付新的建筑模型')]]})
+        with patch('context_knowledge.annotation',side_effect=['缺少入口模型','缺少假山模型']), \
+                patch('localai.ask',return_value=output):
+            items,_=boards.run(job)
+        self.assertEqual([it[1] for it in items],['完成','待改','待改'])
+        self.assertIn('今天下班前',items[0][0])
+        self.assertEqual(items[2][0],'缺少假山模型')
+
+    def test_teaching_dialog(self):
+        from app import Desk,QWidget,application
+        from teaching_ui import open_lessons
+        from PySide6.QtWidgets import QLineEdit,QPushButton
+        qt=application()
+        root=QWidget()
+        desk=Desk(root,self.store.home)
+        try:
+            i=desk.store.add('测试项目',boards.INTERNAL)
+            desk.store.ingest(i,[('甲','请调高入口')],'窗口 OCR')
+            desk.current=i
+            desk.refresh()
+            win=open_lessons(desk.boards)
+            next(f for f in win.findChildren(QLineEdit) if f.maxLength()==60).setText('调高入口')
+            next(b for b in win.findChildren(QPushButton) if '保存教学' in b.text()).click()
+            self.assertEqual(boards.settings(desk.store,i)['items'][0][0],'调高入口')
+            win.close()
+        finally:
+            root.close()
+            desk.store.db.close()
+            root.deleteLater()
+
     def setUp(self):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)

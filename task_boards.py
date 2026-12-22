@@ -8,6 +8,7 @@ from datetime import datetime
 import personal_tasks
 import revisions
 import wx_memory
+import context_knowledge
 from chat_media import marker_key
 from history_capture import SYSTEM
 
@@ -68,10 +69,22 @@ def signature(s):
     return hashlib.sha256(re.sub(r'\s','',s).encode()).hexdigest()
 
 
-def history(store,i):
+def history(store,i,images=False):
     rows=store.rows(i)
     return [r for r in rows if not r['source'].startswith('列表摘要')
-            and not marker_key(r['body']) and not re.match(r'^\s*(?:[✅❌]|【修改清单】)',r['body'])]
+            and (images or not marker_key(r['body'])) and not re.match(r'^\s*(?:[✅❌]|【修改清单】)',r['body'])]
+
+
+def image_paths(store,i,selected):
+    images={}
+    folder=store.directory(i).resolve()
+    for r in selected:
+        if marker_key(r['body']):
+            asset=store.linked_media(i,r['body'])
+            if asset:
+                path=(folder/asset['path']).resolve()
+                if path.is_relative_to(folder): images[r['id']]=path
+    return images
 
 
 def plan(store,i,manual=False):
@@ -82,7 +95,7 @@ def plan(store,i,manual=False):
     private=c['cat'] in PRIVATE and not state.get('group')
     project=c['cat']==INTERNAL
     if not (project or private or names): return
-    rows=history(store,i)
+    rows=history(store,i,images=project)
     if not rows: return
     last=state.get('cursor',0)
     # A manual first run may include pasted material. Scheduled work only
@@ -108,7 +121,9 @@ def plan(store,i,manual=False):
         for m in wx_memory.entries(store,i):
             if m['kind']=='清单纠正':
                 corrections.setdefault(m['context'],m['answer'])
+    images=image_paths(store,i,selected)
     return dict(chat=i,name=c['name'],cat=c['cat'],names=names,private=private,older=older,
+                lessons=state.get('lessons',{}),images=images,
                 corrections=corrections,
                 project=project,manual=manual,existing=existing,context=context,
                 selected=selected,previous=last,cursor=max(last,max(r['id'] for r in rows)))
@@ -123,13 +138,16 @@ def run(job,ask=None):
     for offset in range(0,len(selected),12):
         batch=selected[offset:offset+12]
         current=[r for r in batch if r['id'] not in job['older']]
-        if job['project'] and current:
+        if job['project'] and current and ask is None:
+            items=context_knowledge.analyze(items,current,job,previous)
+        elif job['project'] and current:
             items=revisions.update(items,pairs(current),ask=ask,
                                    corrections=job['corrections'],
                                    previous=previous[-1]['body'] if previous else '')
         # Only a standalone ping needs a neighbour across a batch boundary.
         carry=previous[-1:] if not job['private'] else []
-        rows=carry+batch
+        carry=[r for r in carry if not marker_key(r['body'])]
+        rows=carry+[r for r in batch if not marker_key(r['body'])]
         if job['private'] or job['names']:
             for index,desc in personal_tasks.extract(pairs(rows),job['names'],job['private'],ask=ask):
                 r=rows[index]
@@ -137,7 +155,7 @@ def run(job,ask=None):
                         re.sub(r'\s','',r['body']).lstrip('＠@')==name.replace(' ','')
                         for name in job['names']): continue
                 tasks.append((r['id'],desc))
-        previous=rows[-3:]
+        previous=(previous+batch)[-3:]
     return items,tasks
 
 
@@ -147,6 +165,7 @@ def commit(store,job,output):
     state=settings(store,i)
     if (not c or (c['name'],c['cat'])!=(job['name'],job['cat'])
             or state.get('cursor',0)!=job['previous']
+            or state.get('lessons',{})!=job['lessons']
             or (not job['manual'] and state.get('items',[])!=job['existing'])):
         return False
     items,tasks=output

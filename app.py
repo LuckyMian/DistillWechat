@@ -411,7 +411,7 @@ class Desk:
         item=self.store.db.execute('SELECT * FROM assets WHERE chat=? AND id=?',(i,selection)).fetchone()
         if item: self.preview_image(item)
 
-    def preview_image(self,item):
+    def preview_image(self,item,parent=None):
         import shutil
         folder=self.store.directory(item['chat']).resolve()
         path=(folder/item['path']).resolve()
@@ -419,7 +419,7 @@ class Desk:
             raise ValueError('仅支持图片预览，其他文件请在归档目录中查看')
         photo=QPixmap(str(path))
         if photo.isNull(): raise ValueError('无法读取图片')
-        w,layout=dialog(self.root,item['source']+' · '+item['stamp'])
+        w,layout=dialog(parent or self.root,item['source']+' · '+item['stamp'])
         label(layout,f'{item["source"]}    {photo.width()} × {photo.height()}    {item["stamp"]}')
         viewer=label(layout,'')
         viewer.setPixmap(photo.scaled(photo.size().boundedTo(self.root.screen().availableSize()*.68),Qt.KeepAspectRatio,Qt.SmoothTransformation))

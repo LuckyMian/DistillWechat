@@ -37,6 +37,9 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(len(result),3)
 
     def test_ambiguous_reports_do_not_close(self):
+        separate=rev.update([], [('甲','请将入口标牌换成蓝色'),('乙','请把大厅标题调大'),('丙','处理完了')],
+                            model((1,'更换入口标牌颜色',0),(2,'放大大厅标题',0)))
+        self.assertEqual([it[1] for it in separate],['待改','待改'])
         for text in ['改完了','我的改完上传了','更新完了','1.7 版本更新完了','标题改好了吗','我来搞定标题',
                      '图标还没改好','标题和图标都改完了','标题已改？','第三条改好了',
                      '收到 引用 甲 的消息 : 标题已改好','标题改完再发','图标改完之后再看']:

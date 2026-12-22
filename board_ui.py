@@ -28,7 +28,7 @@ class Boards:
         d.tabs.addTab(page.container,'修改清单与个人任务')
         options=panel(page,True)
         self.auto=check(options,'监控时自动整理',d.store.pref('board_auto','1')=='1',self.configure)
-        self.model=combo(options,['本机千问 4B','DeepSeek 云端'],'本机千问 4B',self.cloud)
+        self.model=combo(options,['本机千问 8B','DeepSeek 云端'],'本机千问 8B',self.cloud)
         self.token=os.getenv('DEEPSEEK_API_KEY','')
         self.names=QLineEdit(d.store.pref('my_names'))
         self.names.setPlaceholderText('我的微信昵称、群名片（逗号分隔）')
@@ -39,6 +39,7 @@ class Boards:
         self.publish=check(actions,'清单变化时自动发回本群',False,self.authorize)
         actions.addStretch()
         button(actions,'登记记录',self.timeline)
+        button(actions,'教千问',self.teach)
         button(actions,'整理最近 60 条',self.manual,True)
         button(actions,'发送当前清单',self.send)
         self.group=Table(page,[('编号',62),('状态',75),('修改要求',240),('提出人',100),
@@ -255,6 +256,10 @@ class Boards:
                 wx_memory.remember(d.store,i,'清单纠正',original[4],answer)
             except ValueError:
                 self.note.setText('清单已更正。本条未写入记忆，请检查是否含敏感内容。')
+
+    def teach(self):
+        from teaching_ui import open_lessons
+        open_lessons(self)
 
     def manual(self):
         if self.active:
