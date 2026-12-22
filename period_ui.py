@@ -8,20 +8,29 @@ from desktop import dialog, panel, label, button, combo, save_file
 from ledger import DOMAINS
 from categories import PROJECTS, FILTERS, ALL_PROJECTS, matches
 import period_report as report
+import cloud_key
+import task_boards
+
+
+def morning(now):
+    start = QDateTime(now)
+    start.setTime(QTime(6 if now.time().hour()>=6 else 0,0))
+    return start
 
 
 def choose(d,changes=False):
-    win,layout = dialog(d.root,'按时段汇总 · 千问 4B')
+    win,layout = dialog(d.root,'本地汇总 · 千问 4B' if changes else '聊天文档 · DeepSeek')
     win.resize(860,660)
     form = panel(layout)
-    row = panel(form,True)
-    mode = combo(row,[report.GENERAL,report.CHANGES],report.CHANGES if changes else report.GENERAL)
-    cat = combo(row,['全部分类',*FILTERS[:-1]],d.cat_filter.currentText())
-    domain = combo(row,['全部归属',*DOMAINS],d.domain_filter.currentText())
-    chat = QComboBox()
-    chat.setMinimumWidth(140)
-    chat.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-    row.addWidget(chat,1)
+    if changes:
+        row = panel(form,True)
+        mode = combo(row,[report.GENERAL,report.CHANGES],report.CHANGES)
+        cat = combo(row,['全部分类',*FILTERS[:-1]],d.cat_filter.currentText())
+        domain = combo(row,['全部归属',*DOMAINS],d.domain_filter.currentText())
+        chat = QComboBox()
+        chat.setMinimumWidth(140)
+        chat.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        row.addWidget(chat,1)
     row = panel(form,True)
     def stamp():
         field = QDateTimeEdit()
@@ -33,20 +42,27 @@ def choose(d,changes=False):
     label(row,'至')
     end = stamp()
     def day(delta):
-        t = QDateTime.currentDateTime().addDays(delta)
+        now = QDateTime.currentDateTime()
+        if not changes and delta==0:
+            start.setDateTime(morning(now))
+            end.setDateTime(now)
+            return
+        t = now.addDays(delta)
         t.setTime(QTime(0,0))
         start.setDateTime(t)
         end.setDateTime(t.addDays(1).addSecs(-1))
     day(0)
-    button(row,'今天',lambda:day(0))
+    button(row,'今天' if changes else '今早至今',lambda:day(0))
     button(row,'昨天',lambda:day(-1))
+    if not changes:
+        button(row,'更新至现在',lambda:end.setDateTime(QDateTime.currentDateTime()))
     hint = label(form,'','sub',1)
     hint.setWordWrap(True)
     actions = panel(layout,True)
     status = label(actions,'','sub',1)
     text = QPlainTextEdit()
     text.setReadOnly(True)
-    text.setPlaceholderText('选好范围后生成汇总。公司项目群可先预览自动收集的修改线索及相邻原文。')
+    text.setPlaceholderText('选好范围后生成汇总。公司项目群可先预览自动收集的修改线索及相邻原文。' if changes else '选择起止时间后生成聊天纪要，可导出为 Markdown 文档。')
     layout.addWidget(text,1)
     events = queue.Queue()
     stop = threading.Event()
@@ -54,7 +70,7 @@ def choose(d,changes=False):
     win.destroyed.connect(lambda:stop.set())
 
     def changes_mode():
-        return mode.currentText()==report.CHANGES
+        return changes and mode.currentText()==report.CHANGES
 
     def scope():
         return (cat.currentText() if cat.currentText()!='全部分类' else '',
@@ -89,6 +105,10 @@ def choose(d,changes=False):
 
     def snapshot():
         times = [v.dateTime().toString('yyyy-MM-dd HH:mm:ss') for v in (start,end)]
+        if not changes:
+            data = report.records(d.store,*times)
+            if not data: raise ValueError('所选时段没有已采集的聊天记录。')
+            return ' 至 '.join(times),data
         data = report.records(d.store,*times,*scope(),changes_mode(),chat.currentData())
         if not data: raise ValueError('范围内暂无记录，请检查时间、分类和归属。')
         title = ' · '.join([mode.currentText(),domain.currentText(),cat.currentText(),chat.currentText(),
@@ -117,17 +137,31 @@ def choose(d,changes=False):
             status.setText(f'已检查 {len(data)} 条')
             return
         def progress(n,total):
-            events.put(('progress',f'{len(data)} 条 · 第 {n}/{total} 批'))
+            events.put(('progress',f'{len(data)} 条 · 第 {n}/{total} 批' if n else '正在合并摘要…'))
             return not stop.is_set()
         fixed = changes_mode()
+        if not changes:
+            try:
+                token = d.boards.token or cloud_key.load(d.store.home)
+                if not token:
+                    status.setText('请在「我的分身 → DeepSeek 设置」配置密钥。')
+                    return
+                ask = task_boards.deepseek(token)
+            except RuntimeError as exc:
+                status.setText(str(exc))
+                return
         def worker():
             try:
+                if not changes:
+                    result = report.document(title,data,ask,progress)
+                    if not stop.is_set(): events.put(('done',result))
+                    return
                 sections = report.summarize(data,fixed,progress)
                 if not stop.is_set():
                     events.put(('done',report.render(title,data,sections,fixed)))
             except Exception as e:
                 events.put(('error',str(e)))
-        status.setText('正在本机整理…')
+        status.setText('正在本机整理…' if changes else '正在请求 DeepSeek…')
         form.container.setEnabled(False)
         execute.setEnabled(False)
         preview.setEnabled(False)
@@ -155,24 +189,33 @@ def choose(d,changes=False):
             break
 
     def export():
-        path = save_file(mode.currentText()+'.txt','.txt',win)
+        ext = '.txt' if changes else '.md'
+        name = mode.currentText() if changes else '聊天纪要-'+start.dateTime().toString('yyyyMMdd-HHmm')
+        path = save_file(name+ext,ext,win)
         if path:
-            Path(path).write_text(text.toPlainText(),encoding='utf-8-sig')
-            status.setText('已导出文本')
-
+            try:
+                Path(path).write_text(text.toPlainText(),encoding='utf-8-sig')
+                status.setText('已导出文档')
+            except OSError:
+                status.setText('保存失败，请检查路径和写入权限。')
     timer = QTimer(win)
     timer.timeout.connect(poll)
     preview = button(actions,'预览修改线索',lambda:run(True))
-    execute = button(actions,'千问 4B 汇总',run,True)
+    execute = button(actions,'千问 4B 汇总' if changes else '发送至 DeepSeek 并生成',run,True)
     cancel = button(actions,'取消并关闭',win.reject)
     cancel.hide()
-    save = button(actions,'导出文本',export)
-    mode.currentIndexChanged.connect(rebuild)
-    cat.activated.connect(rebuild)
-    domain.activated.connect(rebuild)
-    chat.currentIndexChanged.connect(reset)
+    save = button(actions,'导出文本' if changes else '导出 Markdown',export)
+    if changes:
+        mode.currentIndexChanged.connect(rebuild)
+        cat.activated.connect(rebuild)
+        domain.activated.connect(rebuild)
+        chat.currentIndexChanged.connect(reset)
+        rebuild()
+    else:
+        preview.hide()
+        hint.setText('生成时将所选时段所有已监控会话的名称、发言人、时间和已采集文字发送至 api.deepseek.com，可能产生费用。图片和文件仅含已有文字或标记。')
+        reset()
     start.dateTimeChanged.connect(reset)
     end.dateTimeChanged.connect(reset)
-    rebuild()
     win.open()
     return win

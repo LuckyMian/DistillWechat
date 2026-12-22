@@ -381,7 +381,7 @@ def build_ui(d):
     d.default_domain = combo(defaults,DOMAINS,d.store.pref('default_domain',DOMAINS[0]),
                              lambda _:d.store.set('default_domain',d.default_domain.currentText()))
     import period_ui
-    button(side,'按时段汇总 · 千问 4B',lambda:period_ui.choose(d),True)
+    button(side,'今日聊天文档 · DeepSeek',lambda:period_ui.choose(d),True)
 
     heading = panel(main,True)
     d.title = label(heading,'','heading',1)

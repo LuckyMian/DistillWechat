@@ -126,3 +126,68 @@ class PeriodTests(unittest.TestCase):
             desk.store.db.close()
             root.close()
             root.deleteLater()
+
+    def test_document_batches(self):
+        from unittest.mock import Mock
+        data=[dict(id=1,会话='甲',时间=self.start,发言人='乙',正文='长'*32000+'末尾')]
+        ask=Mock(return_value='{"文档":"## 要点"}')
+        result=report.document('测试',data,ask,lambda *_:True)
+        self.assertIn('分段记录',result)
+        self.assertIn('末尾',ask.call_args_list[-2].args[0])
+        self.assertIn('合并',ask.call_args.args[0])
+        ask.reset_mock()
+        self.assertEqual(report.document('测试',data,ask,lambda *_:False),'')
+        ask.assert_not_called()
+        ask.return_value='{}'
+        with self.assertRaises(ValueError):
+            report.document('测试',data,ask,lambda *_:True)
+
+    @patch('task_boards.deepseek')
+    def test_chat_document(self,deepseek):
+        from types import SimpleNamespace
+        from app import application,QWidget
+        from PySide6.QtWidgets import QPushButton,QDateTimeEdit,QPlainTextEdit
+        from PySide6.QtCore import QDateTime,Qt,QTime
+        from PySide6.QtCore import QTimer
+        import period_ui
+        qt=application()
+        root=QWidget()
+        root.setAttribute(Qt.WA_DontShowOnScreen)
+        self.addCleanup(root.close)
+        self.group('工程')
+        self.group('家人','个人','普通私聊')
+        self.group('忽略','公司','不监控')
+        desk=SimpleNamespace(root=root,store=self.s,boards=SimpleNamespace(token='test'))
+        deepseek.return_value.return_value='{"文档":"## 讨论结果"}'
+        now=QDateTime.currentDateTime()
+        win=period_ui.choose(desk)
+        fields=win.findChildren(QDateTimeEdit)
+        self.assertEqual(fields[0].time(),period_ui.morning(fields[1].dateTime()).time())
+        self.assertLessEqual(abs(now.secsTo(fields[1].dateTime())),2)
+        for hour,expected in [(3,0),(9,6)]:
+            now.setTime(QTime(hour,30))
+            self.assertEqual(period_ui.morning(now).time(),QTime(expected,0))
+        for field,value in zip(fields,(self.start,self.end)):
+            field.setDateTime(QDateTime.fromString(value,'yyyy-MM-dd HH:mm:ss'))
+        deepseek.assert_not_called()
+        buttons={b.text():b for b in win.findChildren(QPushButton)}
+        # Drive only this dialog's worker and timer, avoiding unrelated queued desktop events.
+        with patch('period_ui.threading.Thread') as thread:
+            buttons['发送至 DeepSeek 并生成'].click()
+            thread.call_args.kwargs['target']()
+        next(t for t in win.findChildren(QTimer) if t.parent() is win).timeout.emit()
+        save=buttons['导出 Markdown']
+        self.assertTrue(save.isEnabled(),win.findChild(QPlainTextEdit).toPlainText())
+        deepseek.assert_called_once_with('test')
+        prompt=deepseek.return_value.call_args.args[0]
+        self.assertIn('工程',prompt)
+        self.assertIn('家人',prompt)
+        self.assertNotIn('"忽略"',prompt)
+        self.assertNotIn('之前',prompt)
+        path=self.home/'out.md'
+        with patch('period_ui.save_file',return_value=str(path)):
+            save.click()
+        self.assertIn('2 个会话 · 4 条记录',path.read_text(encoding='utf-8-sig'))
+        buttons['今早至今'].click()
+        self.assertFalse(save.isEnabled())
+        win.close()
