@@ -140,6 +140,26 @@ def choose(d,changes=False):
     win.finished.connect(lambda _:stop.set())
     win.destroyed.connect(lambda:stop.set())
     brief=False
+    memory_snapshot={}
+    name_count=0
+
+    def inspect_memory():
+        view,box=dialog(win,'本次简报 · 已读取的知识库')
+        view.resize(620,460)
+        lines=[f'本地加载 {name_count} 条称呼规则，匹配时自动转换。以下记忆已作为背景提供给 DeepSeek。']
+        def section(title,values):
+            lines.extend(['',f'【{title}】'])
+            lines.extend(f'{key} · {value}' for key,value in values.items())
+        if not memory_snapshot: lines.append('本次没有可用的已确认记忆。')
+        if '通用' in memory_snapshot: section('通用',memory_snapshot['通用'])
+        for name,values in memory_snapshot.get('限对应会话',{}).items():
+            section(name,values)
+        details=QPlainTextEdit()
+        details.setReadOnly(True)
+        details.setPlainText('\n'.join(lines))
+        box.addWidget(details,1)
+        button(box,'关闭',view.accept)
+        view.open()
 
     def send_brief():
         body=text.toPlainText().strip()
@@ -248,7 +268,7 @@ def choose(d,changes=False):
         save.setEnabled(True)
 
     def run(only_preview=False,daily=False):
-        nonlocal brief
+        nonlocal brief,memory_snapshot,name_count
         brief=daily
         if daily: today()
         reset()
@@ -273,6 +293,9 @@ def choose(d,changes=False):
         fixed = changes_mode()
         names=brief_names.load(d.store) if daily else None
         memories=learning.report_notes(d.store,data) if daily else None
+        if daily:
+            memory_snapshot=memories
+            name_count=len(names)
         if not changes:
             try:
                 token = d.boards.token or cloud_key.load(d.store.home)
@@ -323,7 +346,9 @@ def choose(d,changes=False):
                 status.setText('部分完成 · 可导出已有内容' if '> **未完成**' in value else '已完成 · 请核对引用')
                 if brief:
                     text.setReadOnly(False)
-                    status.setText('简报可直接编辑')
+                    common=len(memory_snapshot.get('通用',{}))
+                    specific=sum(len(v) for v in memory_snapshot.get('限对应会话',{}).values())
+                    status.setText(f'已读取 · 通用 {common} · 会话 {specific} · 称呼 {name_count}')
                     delivery.container.show()
                     delivery_status.setText('请核对简报，并确保目标在微信会话列表中可见。')
                     delivery_status.show()
@@ -349,6 +374,7 @@ def choose(d,changes=False):
         generate=button(actions,'生成当日简报',lambda:run(daily=True))
         generate.setToolTip('使用 DeepSeek 汇总所选归属和分类今天零点至今的记录，预览后可发送到微信')
         delivery=panel(layout,True)
+        button(delivery,'本次记忆',inspect_memory)
         label(delivery,'发送到微信')
         target=QComboBox()
         target.setAccessibleName('收件会话')

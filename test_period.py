@@ -8,6 +8,10 @@ from ledger import Store
 import period_report as report
 
 
+def brief_json(progress):
+    return json.dumps({'项目列表':[dict(项目='工程',关键进展=progress,已定事项='',风险与待确认='',下一步='')]})
+
+
 class PeriodTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -33,7 +37,7 @@ class PeriodTests(unittest.TestCase):
             with self.assertRaises(ValueError): brief_names.parse(bad)
         row=dict(id=1,会话='小王-设计',分类='普通私聊',时间=self.start,
                  发言人='wxid_123',正文='@小王-设计 联系小王和wxid_123，保留wxid_1234')
-        ask=Mock(return_value='wxid_123负责联系小王')
+        ask=Mock(return_value=brief_json('wxid_123负责联系小王'))
         result=report.document('测试',[row],ask,lambda *_:True,brief=True,names=names)
         self.assertIn('王明负责联系王工',result)
         message=json.loads(ask.call_args.args[0].splitlines()[-1])
@@ -94,7 +98,7 @@ class PeriodTests(unittest.TestCase):
         self.assertEqual(learning.context(self.s,chat,'wxid_abc')['相关称呼'],{'wxid_abc':'张工'})
         rows=report.records(self.s,self.start,self.end,chat=chat)
         memories=learning.report_notes(self.s,rows)
-        summarize=Mock(return_value='已整理')
+        summarize=Mock(return_value=brief_json('已整理'))
         report.document('今日',rows,summarize,lambda *_:True,brief=True,memories=memories)
         prompt=summarize.call_args.args[0]
         self.assertIn('张工审核，小陈出图',prompt)
@@ -253,10 +257,23 @@ class PeriodTests(unittest.TestCase):
         self.assertIn('分段记录',result)
         self.assertIn('末尾',ask.call_args_list[-2].args[0])
         self.assertIn('合并',ask.call_args.args[0])
-        brief=report.document('测试',data,ask,lambda *_:True,brief=True)
-        self.assertEqual(brief,'【当日简报】测试\n\n## 要点')
+        ask.reset_mock()
+        ask.return_value=brief_json('已出图')
+        brief=report.document('测试',data,ask,lambda *_:True,brief=True,memories={'通用':{'文风':'少写闲话'}})
+        expected='【当日简报】测试\n\n一、关键进展\n• 工程｜已出图\n\n二、已定事项\n暂无\n\n三、风险与待确认\n暂无\n\n四、下一步\n暂无'
+        self.assertEqual(brief,expected)
+        self.assertIn('合并',ask.call_args.args[0])
+        for call in ask.call_args_list:
+            self.assertEqual(call.args[1],report.BRIEF_SCHEMA)
+            self.assertIn('少写闲话',call.args[0])
+        short=[dict(data[0],正文='短')]
+        retry=Mock(side_effect=['## 格式错误',brief_json('已出图')])
+        self.assertEqual(report.document('测试',short,retry,lambda *_:True,brief=True),expected)
+        self.assertEqual(retry.call_count,2)
+        with self.assertRaisesRegex(RuntimeError,'格式校验失败'):
+            report.document('测试',short,Mock(return_value='{}'),lambda *_:True,brief=True)
         with self.assertRaisesRegex(RuntimeError,'生成失败'):
-            report.document('测试',data,Mock(side_effect=['进展',RuntimeError('失败')]),lambda *_:True,brief=True)
+            report.document('测试',data,Mock(side_effect=[brief_json('进展'),RuntimeError('失败')]),lambda *_:True,brief=True)
         ask.reset_mock()
         self.assertEqual(report.document('测试',data,ask,lambda *_:False),'')
         ask.assert_not_called()
@@ -376,6 +393,8 @@ class PeriodTests(unittest.TestCase):
         desk.work=lambda fn,callback:callback(fn())
         rows=report.records(self.s,self.start,self.end,'内部项目群','公司')
         self.s.set('brief_names',json.dumps({'甲':'王明'}))
+        self.s.set('learning:0:notes',json.dumps({'表达':'先写交付'}))
+        deepseek.return_value.return_value=brief_json('已出图')
         with patch('period_ui.threading.Thread') as thread,patch('period_report.records',return_value=rows) as query:
             buttons['生成当日简报'].click()
             self.assertTrue(query.call_args.args[1].endswith('00:00:00'))
@@ -386,6 +405,13 @@ class PeriodTests(unittest.TestCase):
         editor=win.findChild(QPlainTextEdit)
         self.assertFalse(editor.isReadOnly())
         self.assertIn('【当日简报】',editor.toPlainText())
+        self.assertIn('四、下一步',editor.toPlainText())
+        self.s.set('learning:0:notes','{}')
+        buttons['本次记忆'].click()
+        from PySide6.QtWidgets import QDialog
+        detail=next(v for v in win.findChildren(QDialog) if '已读取的知识库' in v.windowTitle())
+        self.assertIn('先写交付',detail.findChild(QPlainTextEdit).toPlainText())
+        detail.close()
         editor.setPlainText('已核对\n进展')
         target=next(b for b in win.findChildren(QComboBox) if b.accessibleName()=='收件会话')
         self.assertFalse(buttons['发送简报'].isEnabled())
