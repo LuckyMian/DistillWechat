@@ -59,6 +59,26 @@ class LedgerCaptureTests(unittest.TestCase):
             self.store.db.execute('DELETE FROM entries WHERE body=?',('@小张UI做了吗',))
         self.assertEqual(len(self.store.rows(self.chat)),2)
 
+    def test_late_sidebar_preview_in_all_tasks(self):
+        from task_filter import candidates
+        self.collect([('','方案提交了吗..','2026-12-22 11:04')])
+        self.store.ingest(self.chat,'方案提交了吗','列表摘要 · 采集时间',stamp='2026-12-22 14:31:30')
+        def tasks():
+            return [r['body'] for r in candidates(self.store.db)]
+        self.assertEqual(len(tasks()),2)
+        self.assertEqual(self.store.scan_duplicates(),([self.chat],1,1))
+        self.assertEqual(tasks(),['方案提交了吗..'])
+        self.assertEqual(self.store.scan_duplicates(),([self.chat],0,1))
+        self.collect([('','方案提交了吗。','2026-12-22 13:04')])
+        self.assertEqual(self.store.scan_duplicates(),([],0,0))
+        self.assertEqual(len(tasks()),3)
+
+    def test_late_prefix_and_other_day_are_not_matches(self):
+        self.collect([('甲','请确认设计文件版本','2026-12-22 11:04')])
+        self.store.ingest(self.chat,'甲：请确认设计文…','列表摘要 · 采集时间',stamp='2026-12-22 14:31:30')
+        self.store.ingest(self.chat,'请确认设计文件版本..','列表摘要 · 采集时间',stamp='2026-12-23 14:31:30')
+        self.assertEqual(self.store.scan_duplicates(),([],0,0))
+
     def test_scan_preserves_ambiguous_preview_and_numbers(self):
         stamp='2026-12-22 15:58'
         self.collect([('甲',t,stamp) for t in ('核对会议时间版本1','核对会议时间版本2','尺寸12 34','尺寸1234','收到','收到')])

@@ -88,6 +88,18 @@ def capture_text(text):
     return re.sub(r'(?<![A-Za-z0-9])\s+|\s+(?![A-Za-z0-9])','',text)
 
 
+def preview_matches(preview,body,author,record,full):
+    if author and author!=capture_text(record['author']): return False
+    if not author and preview['author'] not in ('待核对',record['author']): return False
+    close=abs(preview['seconds']-record['seconds'])<=600
+    # A sidebar snapshot can be hours newer than the message it describes.
+    # Only extend the time window for a complete match, never a prefix.
+    if full.rstrip('.。…')==body.rstrip('.。…'):
+        return close or (preview['undated'] and preview['stamp'][:10]==record['stamp'][:10]
+                         and record['seconds']<=preview['seconds'])
+    return close and body.endswith(('…','...')) and full.startswith(body.rstrip('.…'))
+
+
 def scan_matches(rows):
     """Rows are ordered by chat, then by evidence quality. Never merge across chats."""
     from itertools import groupby
@@ -101,13 +113,9 @@ def scan_matches(rows):
             if row['source'].startswith('列表摘要'):
                 author,sep,body=text.replace('：',':',1).partition(':')
                 if not sep: author,body='',text
-                prefix=body.endswith(('…','...'))
-                if prefix: body=body.rstrip('.…')
-                if len(body)<6: continue
+                if len(body.rstrip('.。…'))<6: continue
                 candidates=[p for p,full in prefixes[body[:6]]
-                            if (not author or author==capture_text(p['author']))
-                            and abs(row['seconds']-p['seconds'])<=600
-                            and (full.startswith(body) if prefix else full==body)]
+                            if preview_matches(row,body,author,p,full)]
                 if not row['protected'] and len(candidates)==1:
                     yield row['id'],candidates[0]['id']
                 continue
