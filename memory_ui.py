@@ -8,6 +8,7 @@ import task_boards as boards
 import wx_memory as memory
 import shadow_reply
 import habits
+from reply import ai_body,ai_draft
 
 
 def lesson(store,i,rid=None):
@@ -61,7 +62,6 @@ class Twin:
         self.target.setTextFormat(Qt.PlainText)
         self.target.setWordWrap(True)
         self.reply=QLineEdit()
-        self.reply.setMaxLength(80)
         self.reply.setPlaceholderText('生成草稿后可直接修改，点「记住这版」保存你的选择')
         card.addWidget(self.reply)
         actions=panel(card,True)
@@ -256,7 +256,7 @@ class Twin:
     def show(self,job,result):
         self.candidate=job
         self.target.setText(job['target'][:90])
-        self.reply.setText(result['text'])
+        self.reply.setText(ai_draft(result['text']))
         self.compare.setEnabled(bool(job['actual']))
         self.note.setText(result['reason']+(' · 参考记忆 '+', '.join('#'+str(x) for x in result['refs']) if result['refs'] else '')+
                           (' · '+job['habit'] if job['habit'] else ''))
@@ -267,8 +267,9 @@ class Twin:
 
     def teach(self):
         job=self.candidate
-        if not job or job['chat']!=self.d.current or not self.reply.text().strip(): return
-        memory.remember(self.d.store,job['chat'],'回复纠正',job['target'],self.reply.text(),job['rid'])
+        body=ai_body(self.reply.text())
+        if not job or job['chat']!=self.d.current or not body: return
+        memory.remember(self.d.store,job['chat'],'回复纠正',job['target'],body,job['rid'])
         self.refresh()
         self.note.setText('已记住你确认的版本，后续相似消息会优先参考。')
 
@@ -276,7 +277,8 @@ class Twin:
         source=self.transferred.pop(i,None)
         if not source or not self.allowed(i) or not self.learn.isChecked(): return
         rid,question,draft=source
-        if draft==text: return
+        text=ai_body(text)
+        if ai_body(draft)==text: return
         try:
             memory.remember(self.d.store,i,'回复纠正',question,text,rid)
         except ValueError:
@@ -289,7 +291,7 @@ class Twin:
         if not job or job['chat']!=d.current or not text: return
         if d.composer.edit.text() and not confirm('已有草稿','替换当前会话的回复草稿？'): return
         if not d.composer.current or d.composer.current[0]!=job['chat']: return
+        if not d.composer.put_ai_draft(text): return
         self.transferred[job['chat']]=(job['rid'],job['target'],text)
-        d.composer.edit.setText(text)
         d.tabs.setCurrentIndex(0)
         d.composer.edit.setFocus()

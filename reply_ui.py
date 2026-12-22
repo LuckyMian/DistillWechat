@@ -13,6 +13,7 @@ class Composer:
     def __init__(self, desk):
         self.desk = desk
         self.drafts = {}
+        self.ai_drafts = set()
         self.current = None
         self.pending = False
         self.suggestions={}
@@ -32,9 +33,19 @@ class Composer:
         self.submit = button(bar,'发送到微信',self.send,True)
         self.edit.returnPressed.connect(self.send)
 
+    def put_ai_draft(self, text):
+        text = reply.ai_draft(text)
+        if not self.current or not text:
+            return False
+        self.ai_drafts.add(self.current)
+        self.edit.setText(text)
+        return True
+
     def changed(self, text):
         if self.current:
             self.drafts[self.current] = text
+            if not text.strip():
+                self.ai_drafts.discard(self.current)
         self.submit.setEnabled(bool(text.strip()) and not self.pending)
 
     def select(self, chat):
@@ -143,6 +154,9 @@ class Composer:
         if self.pending or not self.current:
             return
         key, text = self.current, self.edit.text()
+        if key in self.ai_drafts:
+            text = reply.ai_draft(text)
+            self.edit.setText(text)
         if not d.running or not d.lease:
             d.status('请先开始监控或恢复接管，再发送微信回复')
             return
@@ -186,6 +200,7 @@ class Composer:
             if not error:
                 d.twin.sent(key[0],text)
                 self.drafts.pop(key,None)
+                self.ai_drafts.discard(key)
                 if self.current==key:
                     self.edit.clear()
                 d.next = 0

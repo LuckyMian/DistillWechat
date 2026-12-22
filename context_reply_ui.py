@@ -10,6 +10,7 @@ from PySide6.QtGui import QKeySequence,QShortcut
 from PySide6.QtWidgets import QInputDialog,QLineEdit,QPlainTextEdit,QSplitter
 from desktop import Table,button,check,combo,confirm,dialog,label,panel
 import cloud_key
+from reply import ai_draft
 import reply_lessons as lessons
 import reply_library
 import reply_coach as coach
@@ -78,6 +79,13 @@ def open_reply(d):
     lower=panel(right,True)
     label(lower,'微信草稿','heading',1)
     draft=QLineEdit()
+    def show_draft(text):
+        draft.setText(ai_draft(text))
+        draft.setProperty('generated',bool(draft.text()))
+
+    def draft_changed(text):
+        if not text.strip(): draft.setProperty('generated',False)
+        use.setEnabled(bool(text.strip()))
     draft.setPlaceholderText('仅供核对，可编辑。放入回复框后仍需确认发送')
     right.addWidget(draft)
     bar=panel(right,True)
@@ -111,7 +119,7 @@ def open_reply(d):
         for turn in dialogue:
             add_line('我',turn['我'])
             add_line(turn['助手'],turn['回答'])
-            if turn.get('草稿'): add_line('当时的建议草稿',turn['草稿'])
+            if turn.get('草稿'): add_line('当时的建议草稿',ai_draft(turn['草稿']))
 
     def update_stats():
         n=store.db.execute("SELECT count(*) FROM wx_memory WHERE chat=? AND kind='回复示范'",(i,)).fetchone()[0]
@@ -157,7 +165,7 @@ def open_reply(d):
         note.setText('对话仅存本机，按会话隔离。云端分析前可核对外发内容。')
         if rule and not any(map(lessons.is_picture,rows)) and 'receipt' not in rule and not lessons.quoted(rule['turns']):
             turns[:]=rule['turns']
-            draft.setText(lessons.clean_reply(rule['reply'],turns))
+            show_draft(lessons.clean_reply(rule['reply'],turns))
             note.setText('已载入本会话示范。可继续追问或修改草稿。' if draft.text() else '上次没有草稿，可让助手重新分析。')
         elif rows and (examples or has_public) and not edit.toPlainText().strip() and not dialogue:
             debounce.start(500)
@@ -321,6 +329,7 @@ def open_reply(d):
             return
         edit.clear()
         if rule.get('discussion'):
+            rule['reply']=ai_draft(rule['reply'])
             idea=rule['idea']
             who=rule['assistant']
             turn={'我':rule['question'],'助手':who,'回答':rule['reason'],'草稿':rule['reply']}
@@ -331,7 +340,7 @@ def open_reply(d):
             add_line(who,rule['reason'])
             if idea: add_line('习惯建议 · 尚未保存',idea)
             if rule['reply']:
-                draft.setText(rule['reply'])
+                show_draft(rule['reply'])
                 add_line('微信草稿 · 未发送',rule['reply'])
             remember.setEnabled(True)
             note.setText(rule.get('warning') or ('本机最多保留 32 轮对话。点「记住习惯」可核对并保存偏好。' if saved
@@ -350,7 +359,7 @@ def open_reply(d):
             update_stats()
         if referenced: add_line('参考本会话教学',referenced['turns'][-1])
         add_line('千问',rule['reason'])
-        draft.setText(rule['reply'])
+        show_draft(rule['reply'])
         draft.setCursorPosition(0)
         forget.setEnabled(bool(referenced or turns))
         note.setText('已保存本会话教学。' if turns else ('草稿已更新，请核对。' if rule['reply'] else '没有匹配的草稿，可以直接问助手。'))
@@ -395,7 +404,11 @@ def open_reply(d):
             note.setText('还有未发送给助手的内容，请先处理。')
             return
         if d.composer.edit.text() and not confirm('已有草稿','替换回复框中的内容？'): return
-        d.composer.edit.setText(draft.text().strip())
+        if draft.property('generated'):
+            if not d.composer.put_ai_draft(draft.text()): return
+        else:
+            d.composer.ai_drafts.discard(d.composer.current)
+            d.composer.edit.setText(draft.text().strip())
         win.accept()
 
     def advanced():
@@ -433,7 +446,7 @@ def open_reply(d):
     bar.addStretch()
     use=button(bar,'放入回复框',transfer,True)
     use.setEnabled(False)
-    draft.textChanged.connect(lambda s:use.setEnabled(bool(s.strip())))
+    draft.textChanged.connect(draft_changed)
     edit.textChanged.connect(typing)
     draft.textEdited.connect(typing)
     learning.clicked.connect(learn_changed)

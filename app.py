@@ -145,6 +145,7 @@ class Desk:
         self.store.forget(i)
         self.twin.invalidate(i)
         self.composer.drafts.pop((i,c['name']),None)
+        self.composer.ai_drafts.discard((i,c['name']))
         self.refresh()
         self.status('已移除本地会话。若启用自动发现，同一标题可能重新登记。')
 

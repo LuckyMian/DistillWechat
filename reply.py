@@ -10,6 +10,18 @@ import autochat
 import history_capture as history
 import vision
 
+AI_SUFFIX = '（本条由AI回复）'
+_MARKER = re.compile(r'[（(]\s*本条(?:内容|消息)?\s*(?:由\s*AI\s*回复|来自\s*AI)\s*[）)]', re.I)
+
+
+def ai_body(text):
+    return _MARKER.sub('', text).strip()
+
+
+def ai_draft(text):
+    body = ai_body(text)
+    return body + AI_SUFFIX if body else ''
+
 
 def validate(chat_id, text, chats):
     name = next((name for i, name, _ in chats if i == chat_id), '')
@@ -17,8 +29,9 @@ def validate(chat_id, text, chats):
     if (not key or key.endswith(('…','..')) or key in history.SYSTEM
             or not autochat.resolve([], key, chats)):
         raise RuntimeError('请选择名称完整、唯一且允许监控的会话')
-    if not text or text != text.strip() or not text.isprintable() or len(text) > 80:
-        raise RuntimeError('请输入 1–80 个可打印字符，限单行，首尾不要留空格')
+    body = text.removesuffix(AI_SUFFIX)
+    if not body.strip() or text != text.strip() or not text.isprintable() or len(body) > 80:
+        raise RuntimeError('正文限 1–80 个可打印字符，限单行，首尾不要留空格')
     return key
 
 
@@ -30,10 +43,11 @@ def draft_matches(tokens, expected):
         return True
     # Only tolerate OCR variants in the trailing disclosure and Word
     # extension. Keep the filename stem, message and other spacing exact.
-    disclosure = re.search(r' ?[（(]本条消息来自AI[）)]$', expected)
+    disclosure = re.search(r' ?[（(](本条消息来自AI|本条由AI回复)[）)]$', expected)
     if disclosure and disclosure.start():
         expected = expected[:disclosure.start()]
-        actual, count = re.subn(r' ?[（(]本条消息来自A[Il][）)]$', '', actual)
+        marker = disclosure[1].replace('AI', 'A[Il]')
+        actual, count = re.subn(r' ?[（(]' + marker + r'[）)]$', '', actual)
         if not count:
             return False
     return actual == expected or re.sub(

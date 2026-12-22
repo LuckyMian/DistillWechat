@@ -9,6 +9,7 @@ import task_boards as boards
 import cloud_key
 import context_knowledge
 import revisions
+from reply import ai_draft
 from desktop import button,combo,dialog,label,panel,confirm
 
 
@@ -217,7 +218,7 @@ def open_action(d,selected=None,parent=None):
         task,reason=goal.text(),why.text()
         note.setText('参考本会话记忆拟稿…')
         def drafted(value):
-            draft.setText(' '.join(value['text'].splitlines()))
+            draft.setText(ai_draft(' '.join(value['text'].splitlines())))
             draft.show()
             use.setEnabled(bool(draft.text()))
             note.setText(value['reason'])
@@ -332,9 +333,9 @@ def open_action(d,selected=None,parent=None):
             note.setText('多行结果请先选取需要回复的文字，再放入回复框')
             value=output.textCursor().selectedText()
             if not value or '\u2029' in value: return
+        if not d.composer.put_ai_draft(value): return
         if not draft.isHidden():
             d.twin.transferred[i]=(ids[-1],selected[-1]['body'],value)
-        d.composer.edit.setText(value)
         win.accept()
     if d.store.chat(i)['cat']==boards.INTERNAL:
         button(bar,'清单教学',d.boards.teach)
