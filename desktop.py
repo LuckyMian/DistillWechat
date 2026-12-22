@@ -418,7 +418,7 @@ def build_ui(d):
     d.query.setClearButtonEnabled(True)
     d.query.textChanged.connect(d.details)
     actions.addWidget(d.query,1)
-    label(log,'Ctrl / Shift 多选后点「替我处理」教千问  ·  分组为微信时间线索，采为采集时间  ·  双击核对原文')
+    label(log,'点「替我处理」和助手对话  ·  Ctrl / Shift 多选消息  ·  分组为微信时间线索，采为采集时间')
     d.entries = Table(log,[('状态',66),('时间',166),('发言人',90),('分类',94),('时间线索',100),('内容',220)])
     d.entries.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
     d.entries.setIconSize(QSize(42,30))

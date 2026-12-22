@@ -377,6 +377,7 @@ class Store:
             self.db.execute('DELETE FROM large_images WHERE chat=?',(i,))
             self.db.execute('DELETE FROM prefs WHERE k=?',('summary'+str(i),))
             self.db.execute('DELETE FROM prefs WHERE k=?',('board:'+str(i),))
+            self.db.execute('DELETE FROM prefs WHERE k=?',('assistant:'+str(i),))
             self.db.execute('DELETE FROM chats WHERE id=?',(i,))
     def archive(self,i,file,source='手动原件',data=None):
         cat=self.chat(i)['cat']

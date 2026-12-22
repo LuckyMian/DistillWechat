@@ -43,7 +43,7 @@ class Composer:
         suggestion=self.suggestions.get(chat['id']) if chat else None
         self.assist.setText('替我处理 · 1' if suggestion else '替我处理')
         self.assist.setToolTip('查看上下文并拟回复' if suggestion else
-                               '勾选上下文，教千问如何回复')
+                               '与个人助手对话，结合微信消息和你的回复习惯拟稿')
         key = (chat['id'],chat['name']) if chat and chat['cat']!='不监控' else None
         if key != self.current:
             self.current = key

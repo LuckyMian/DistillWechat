@@ -12,6 +12,90 @@ import wx_memory as mem
 
 
 class TwinTest(unittest.TestCase):
+    def test_assistant_follows_ocr_and_remembers_conversation_separately(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QPlainTextEdit,QPushButton
+        from desktop import Table
+        import reply_coach as coach
+        def click(text):
+            next(b for b in win.findChildren(QPushButton) if b.text()==text).click()
+        def send(text):
+            next(e for e in win.findChildren(QPlainTextEdit) if not e.isReadOnly()).setPlainText(text)
+            click('发送给助手')
+            next(t for t in win.findChildren(QTimer) if t.interval()==100 and t.isActive()).timeout.emit()
+        self.s.ingest(self.i,[('甲','在吗'),('我','在的')],'窗口 OCR')
+        other=self.s.add('另一会话')
+        mem.remember(self.s,other,'偏好','问候','另一会话的偏好')
+        with patch('context_reply_ui.threading') as threads,patch('localai.ask') as ask,patch(
+                'task_boards.deepseek') as cloud:
+            threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
+            win=self.d.composer.handle()
+            self.s.ingest(self.i,[('甲','项目开会吗 @小王 @小李')],'窗口 OCR')
+            next(t for t in win.findChildren(QTimer) if t.interval()==1500).timeout.emit()
+            self.assertEqual(win.findChild(Table).topLevelItemCount(),3)
+            ask.side_effect=['{"意图":"对话"}','消息末尾提到两个人。','你刚才说的是讨论分工。']
+            send('先讨论分工')
+            self.assertIn('小李',ask.call_args.args[1])
+            self.assertNotIn('另一会话的偏好',ask.call_args.args[1])
+            with patch('context_reply_ui.QInputDialog.getMultiLineText',return_value=('遇到多人点名先确认分工',True)):
+                click('记住习惯')
+            self.assertEqual(len(mem.entries(self.s,self.i)),2)
+            win.reject()
+            win=self.d.composer.handle()
+            click('清空勾选')
+            send('我刚才说什么？')
+            self.assertIn('先讨论分工',str(ask.call_args.kwargs['messages']))
+            self.assertIn('遇到多人点名先确认分工',ask.call_args.args[1])
+            self.assertEqual(len(coach.thread(self.s,self.i)),2)
+            self.assertFalse(coach.thread(self.s,other))
+            self.assertFalse(self.d.composer.edit.text())
+            cloud.assert_not_called()
+            with patch('context_reply_ui.confirm',return_value=True): click('清空对话')
+            self.assertFalse(coach.thread(self.s,self.i))
+            self.assertEqual(len(mem.entries(self.s,self.i)),2)
+            win.reject()
+
+    def test_assistant_dual_review_only_sends_edited_preview(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QPlainTextEdit,QPushButton,QComboBox,QDialog,QLineEdit
+        import reply_coach as coach
+        self.s.ingest(self.i,[('甲','模拟原文要删除')],'窗口 OCR')
+        def click(text):
+            next(b for b in win.findChildren(QPushButton) if b.text()==text and b.isVisibleTo(win)).click()
+        def finish():
+            next(t for t in win.findChildren(QTimer) if t.interval()==100 and t.isActive()).timeout.emit()
+        with patch('context_reply_ui.threading') as threads,patch('localai.ask',
+                return_value='本机初步分析'),patch('task_boards.deepseek') as cloud:
+            threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
+            cloud.return_value.return_value='{"回答":"建议先确认","微信草稿":"确认下时间？","习惯建议":""}'
+            self.d.boards.token='fake'
+            win=self.d.composer.handle()
+            win.findChild(QComboBox).setCurrentIndex(1)
+            click('分析消息')
+            finish()
+            cloud.assert_not_called()
+            popup=win.findChild(QDialog)
+            popup.reject()
+            self.assertFalse(coach.thread(self.s,self.i))
+            cloud.assert_not_called()
+            next(e for e in win.findChildren(QPlainTextEdit) if not e.isReadOnly()).setPlainText('帮我看看')
+            with patch('localai.ask',side_effect=['{"意图":"对话"}','先核对']):
+                click('发送给助手')
+                finish()
+            popup=next(p for p in win.findChildren(QDialog) if p.isVisibleTo(win))
+            preview=popup.findChild(QPlainTextEdit)
+            self.assertIn('先核对',preview.toPlainText())
+            preview.setPlainText('仅发送这一行')
+            click('确认发给 DeepSeek')
+            finish()
+            prompt=cloud.return_value.call_args.args[0]
+            self.assertIn('仅发送这一行',prompt)
+            self.assertNotIn('模拟原文要删除',prompt)
+            self.assertEqual(win.findChild(QLineEdit).text(),'确认下时间？')
+            self.assertFalse(self.d.composer.edit.text())
+            self.assertEqual(coach.thread(self.s,self.i)[0]['助手'],'DeepSeek')
+            win.reject()
+
     def test_teach_image_checks_minimum_and_keeps_marker(self):
         import json
         import reply_lessons as lessons
