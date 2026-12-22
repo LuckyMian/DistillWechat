@@ -31,6 +31,15 @@ def choose(d,changes=False):
         chat.setMinimumWidth(140)
         chat.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         row.addWidget(chat,1)
+    else:
+        row = panel(form,True)
+        label(row,'归属')
+        domain = combo(row,['全部归属',*DOMAINS],'全部归属')
+        domain.setAccessibleName('归属')
+        label(row,'分类')
+        cat = combo(row,['全部分类',*FILTERS[:-1]],'全部分类')
+        cat.setAccessibleName('分类')
+        row.addStretch()
     row = panel(form,True)
     clocks = {}
     def stamp(name):
@@ -85,6 +94,12 @@ def choose(d,changes=False):
         set_stamp(start,t)
         set_stamp(end,t.addDays(1).addSecs(-1))
     day(0)
+    if not changes:
+        def today():
+            now = QDateTime.currentDateTime()
+            set_stamp(start,QDateTime(now.date(),QTime(0,0)))
+            set_stamp(end,now)
+        button(row,'今天',today)
     button(row,'今天' if changes else '今早至今',lambda:day(0))
     button(row,'昨天',lambda:day(-1))
     if not changes:
@@ -145,9 +160,9 @@ def choose(d,changes=False):
     def snapshot():
         times = [value_of(v).toString('yyyy-MM-dd HH:mm:ss') for v in (start,end)]
         if not changes:
-            data = report.records(d.store,*times)
-            if not data: raise ValueError('所选时段没有已采集的聊天记录。')
-            return ' 至 '.join(times),data
+            data = report.records(d.store,*times,*scope())
+            if not data: raise ValueError('范围内暂无记录，请检查时间、分类和归属。')
+            return ' · '.join([domain.currentText(),cat.currentText(),' 至 '.join(times)]),data
         data = report.records(d.store,*times,*scope(),changes_mode(),chat.currentData())
         if not data: raise ValueError('范围内暂无记录，请检查时间、分类和归属。')
         title = ' · '.join([mode.currentText(),domain.currentText(),cat.currentText(),chat.currentText(),
@@ -252,7 +267,9 @@ def choose(d,changes=False):
         rebuild()
     else:
         preview.hide()
-        hint.setText('生成时将所选时段所有已监控会话的名称、发言人、时间和已采集文字发送至 api.deepseek.com，可能产生费用。图片和文件仅含已有文字或标记。')
+        cat.currentIndexChanged.connect(reset)
+        domain.currentIndexChanged.connect(reset)
+        hint.setText('生成时仅将符合所选归属、分类和时段的已监控会话名称、发言人、时间和已采集文字发送至 api.deepseek.com，可能产生费用。图片和文件仅含已有文字或标记。')
         reset()
     start.dateTimeChanged.connect(reset)
     end.dateTimeChanged.connect(reset)
