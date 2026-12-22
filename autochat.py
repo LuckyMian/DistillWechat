@@ -116,13 +116,21 @@ def scan(frame,*,live=False):
     return names,title,box
 
 
-def monitor(frame,chats,default,*,live=False):
+def monitor(frame,chats,default,*,live=False,confirmed=''):
     info=layout(frame)
     if not info: return [],'',None,[],[]
     g,left,right,s,_=info
-    rows=capture_rows(frame,info,live)
+    if folded_view(frame,info): return [],'',None,[],[]
+    rows=[(n,y) for n,y in session_rows(info,live) if not folded(n)]
     names=[name for name,_ in rows]
     title,box=active(frame,g,right,s)
+    if confirmed and not folded(confirmed):
+        # WGC can still hold the previous frame just after a chat switch.
+        if title!=confirmed and listed(names,title): return names,'',None,[],[]
+        # Short names and white-on-green selected labels can fail OCR.
+        title=confirmed
+        if title not in map(vision.normalize,names): names.append(title)
+        if not box: _,box=body_bounds(g,right,s)
     if not listed(names,title): title,box='',None
     previews,unread=sidebar(frame,info,rows,title,chats,default)
     return names,title,box,previews,unread
@@ -174,7 +182,7 @@ def sidebar(frame,info,rows,title,chats,default):
     return previews,unread
 
 
-def _raw_active(frame,g,right,s):
+def body_bounds(g,right,s):
     import numpy as np
     h,w=g.shape
     # Require a separator below the header AND a separator above the editor.
@@ -183,10 +191,17 @@ def _raw_active(frame,g,right,s):
     # A pinned group announcement replaces the divider under the title.
     # Locate the body below it, but keep the OCR crop on the title itself.
     heads=[int(y) for y in lines if 65*s<=y<=133*s]
-    if not heads: return '',None
+    if not heads: return None,None
     top=max(heads)
     title_bottom=min(top,physical(80,s))
     editors=[int(y) for y in lines if max(top+75*s,h*.40)<y<h-82*s]
+    return title_bottom,(right+physical(6,s),top+2,w-physical(12,s),min(editors)-2) if editors else None
+
+
+def _raw_active(frame,g,right,s):
+    title_bottom,body=body_bounds(g,right,s)
+    if title_bottom is None: return '',None
+    w=g.shape[1]
     tokens=vision.recognize(frame[max(0,title_bottom-physical(45,s)):title_bottom-physical(2,s),
                                    right+physical(8,s):w-physical(49,s)])
     tokens.sort(key=lambda t:min(p[0] for p in t[2]))
@@ -199,7 +214,7 @@ def _raw_active(frame,g,right,s):
         if score<.82: return '',None
         parts.append(text)
         last=max(p[0] for p in box)
-    return vision.normalize(''.join(parts)),(right+physical(6,s),top+2,w-physical(12,s),min(editors)-2) if editors else None
+    return vision.normalize(''.join(parts)),body
 
 
 MEMBER_COUNT=re.compile(r'\(\d+\)$')

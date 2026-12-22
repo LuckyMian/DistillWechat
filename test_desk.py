@@ -161,7 +161,8 @@ class TestStore(unittest.TestCase):
                 if desk.running: self.assertTrue(kwargs.get('quiet'))
                 callback(fn())
             desk.work=immediate
-            with patch('vision.grab',return_value=synthetic('模拟项目','请明天提交修改方案')):
+            with patch('vision.grab',return_value=synthetic('模拟项目','请明天提交修改方案')), \
+                    patch('session_link.confirmed_chat',return_value=None) as confirmed:
                 desk.scan_list(startup=True)
                 self.assertEqual(len(desk.list.rows),3)
                 i=desk.store.add('模拟项目')
@@ -171,6 +172,12 @@ class TestStore(unittest.TestCase):
                 text=''.join(r['body'] for r in desk.store.rows(i))
                 self.assertIn('修改',text)
                 self.assertNotIn('草稿',text)
+                desk.next=0
+                confirmed.side_effect=[(11,'模拟项目'),(11,'其他会话')]
+                with patch('vision.messages') as spy:
+                    desk.tick()
+                    spy.assert_not_called()
+                confirmed.side_effect=None
                 desk.store.category(i,'不监控')
                 desk.next=0
                 with patch('vision.messages') as spy:

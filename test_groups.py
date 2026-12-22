@@ -10,6 +10,45 @@ from ledger import Store
 
 
 class GroupTests(unittest.TestCase):
+    def test_visible_history_verified_without_name_ocr(self):
+        import session_link as link
+        from contextlib import nullcontext
+        from sample_ui import synthetic
+        root=Mock(NativeWindowHandle=11)
+        name='二八儿'
+        with patch.object(link.wx_access,'controls',return_value=nullcontext(root)),patch.object(
+                link.wx_access,'title',return_value=name) as title,patch.object(link,'snapshot') as snap:
+            snap.return_value=(None,[(name,None)],name)
+            self.assertEqual(link.confirmed_chat(),(11,name))
+            title.return_value='另一会话'
+            self.assertIsNone(link.confirmed_chat())
+            title.return_value=name
+            snap.return_value=(None,[(name,None)]*2,name)
+            self.assertIsNone(link.confirmed_chat())
+        frame=synthetic(name,'测试',dark=True)
+        chats=[(3,name,'普通私聊')]
+        with patch('autochat.session_rows',return_value=[('旧会话',94)]),patch(
+                'autochat.active',return_value=('旧会话',(307,81,872,494))):
+            self.assertIsNone(autochat.monitor(frame,chats,'普通私聊',confirmed=name)[2])
+        with patch('autochat.session_rows',return_value=[]),patch('autochat.active',return_value=('',None)):
+            names,key,box,*_=autochat.monitor(frame,chats,'普通私聊',confirmed=name)
+            self.assertEqual(autochat.resolve(names,key,chats),(3,'普通私聊'))
+            self.assertIsNone(autochat.resolve(names,key,[(3,name,'不监控')]))
+            self.assertLess(box[3],496)
+            with patch('autochat.folded_view',return_value=True):
+                self.assertFalse(autochat.monitor(frame,chats,'普通私聊',confirmed=name)[1])
+
+    def test_single_digit_bubble_missed_by_page_detector(self):
+        import numpy as np
+        import vision
+        area=np.full((160,400,3),30,np.uint8)
+        area[50:86,59:100]=47
+        with patch('vision.recognize',return_value=[]),patch('vision.engine') as engine:
+            engine.return_value.text_rec.return_value=([('1 ',.91)],0)
+            self.assertEqual(vision.bubble_rows(area,1),[('','1')])
+            engine.return_value.text_rec.return_value=([('1 ',.42)],0)
+            self.assertEqual(vision.bubble_rows(area,1),[])
+
     def test_link_partial_rows_bursts_and_local_filters(self):
         from app import Desk,QWidget,application
         from PySide6.QtCore import Qt,QPoint
@@ -25,6 +64,14 @@ class GroupTests(unittest.TestCase):
             d.cat_filter.setCurrentText('重要私聊')
             d.list.setFixedHeight(440)
             d.link.apply(names[:8],names[2])
+            d.next=123
+            d.link.apply(names[:8],names[2],position=((1,100),))
+            self.assertEqual(d.next,0)
+            d.next=123
+            d.link.apply(names[:8],names[2],position=((1,100),))
+            self.assertEqual(d.next,123)
+            d.link.apply(names[:8],names[2],position=((1,55),))
+            self.assertEqual(d.next,0)
             self.assertEqual([item.text(0) for item in d.list.rows.values()],names[:8])
             bar=d.list.verticalScrollBar()
             height=d.list.sizeHintForRow(0)
@@ -366,7 +413,7 @@ class GroupTests(unittest.TestCase):
             self.assertNotEqual(gen,desk.generation)
             guards[0].close.assert_called_once()
             desk.work=lambda fn,finish,**kwargs:finish(fn())
-            with patch('vision.grab',return_value=object()),patch('autochat.monitor',
+            with patch('session_link.confirmed_chat',return_value=None),patch('vision.grab',return_value=object()),patch('autochat.monitor',
                     return_value=(['工程群'],'',None,[],[(i,'工程群')])),patch.object(desk,'backfill') as backfill:
                 desk.tick()
                 backfill.assert_not_called()

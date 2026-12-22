@@ -50,7 +50,30 @@ def post(target,bounds,rect,delta,valid):
         gui.PostMessage(hwnd,con.WM_LBUTTONUP,0,pack(x,y))
 
 
-def read_live(key,delta,valid):
+def confirmed_chat():
+    """Only trust a unique visible selection that agrees with the chat header."""
+    try:
+        with wx_access.controls() as root:
+            _,rows,selected=snapshot(root)
+            if autochat.listed([n for n,_ in rows],selected) and wx_access.title(root)==selected:
+                return root.NativeWindowHandle,selected
+    except Exception:
+        pass
+    return None
+
+
+def message_position(root):
+    # Observe motion without reading message text or sending wheel events.
+    try:
+        listing=wx_access.find(root,'chat_message_list')
+        top=listing.BoundingRectangle.top
+        return tuple((tuple(item.GetRuntimeId()),item.BoundingRectangle.top-top)
+                     for item in (listing.GetFirstChildControl(),listing.GetLastChildControl()) if item)
+    except Exception:
+        return None
+
+
+def read_live(key,delta,valid,*,track=False):
     target=vision.find()
     with wx_access.controls() as root:
         if root.NativeWindowHandle!=target[0]: raise RuntimeError('微信窗口已变化')
@@ -99,7 +122,8 @@ def read_live(key,delta,valid):
             selected=key
         first=rows[0][1]
         fraction=max(0,bounds.top-first.top)/max(1,first.bottom-first.top)
-        return [name for name,_ in rows],selected,fraction
+        page=([name for name,_ in rows],selected,fraction)
+        return (*page,message_position(root)) if track and selected else page
 
 
 class Link(QObject):
@@ -109,6 +133,7 @@ class Link(QObject):
         self.order=[]
         self.page=[]
         self.active=''
+        self.position=None
         self.results=queue.Queue()
         self.reading=False
         self.serial=0
@@ -161,6 +186,7 @@ class Link(QObject):
         self.active=self.key=''
         self.delta=0
         self.fraction=0
+        self.position=None
         self.older=None
 
     def clicked(self,item,column):
@@ -243,20 +269,24 @@ class Link(QObject):
         self.reading=True
         def run():
             def valid(): return serial==self.serial and gen==d.generation
-            try: result=read_live(key,delta,valid),''
+            try: result=read_live(key,delta,valid,track=True),''
             except Exception as exc:
                 reason=str(exc) if isinstance(exc,RuntimeError) else '无法读取会话控件'
                 result=None,'微信联动失败 · '+reason if key or delta else ''
             self.results.put((serial,*result))
         threading.Thread(target=run,daemon=True).start()
 
-    def apply(self,names,selected,fraction=0):
+    def apply(self,names,selected,fraction=0,position=None):
         d=self.d
         keys=list(map(vision.normalize,names))
         page=list(dict.fromkeys(keys))
         if keys.count(selected)!=1: selected=''
         moved=page!=self.page
         changed=selected and selected!=self.active
+        if selected and (changed or (position is not None and position!=self.position)):
+            # Coalesce scroll updates while OCR is busy. The next tick reads the latest page.
+            d.next=0
+        self.position=position
         self.fraction=fraction
         if selected: self.active=selected
         if moved:

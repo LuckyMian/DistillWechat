@@ -853,9 +853,15 @@ class Desk:
             msg='目录扫描完成'
             if (configs or discover) and gen==self.generation:
                 try:
+                    from session_link import confirmed_chat
+                    linked=discover and not lease
+                    before=confirmed_chat() if linked else None
                     frame=vision.grab(session)
+                    if linked and before!=confirmed_chat():
+                        raise RuntimeError('微信正在切换会话，稍后重新采集')
                     if discover:
-                        names,title,box,previews,unread=autochat.monitor(frame,chats,default,live=True)
+                        names,title,box,previews,unread=autochat.monitor(frame,chats,default,live=True,
+                                                                       confirmed=before[1] if before else '')
                         target=autochat.resolve(names,title,chats)
                         if not title: msg='未确认普通列表中的会话，跳过折叠或不可见聊天'
                         elif any(autochat.matches(name,title) and cat==CATS[-1] for _,name,cat in chats):

@@ -277,6 +277,19 @@ def bubble_rows(area,scale,reference=None,notices=None,media=()):
         bubble=next((box for box in boxes if box[0]<=(x+r)/2<=box[2]
                      and box[1]<=(y+b)/2<=box[3]),None)
         rows.append((y/scale,x/scale,r/scale,b/scale,text,bubble))
+    # The page detector often misses a single digit. Read only complete, small
+    # text bubbles that have no detected line, never an avatar or the editor.
+    seen={row[-1] for row in rows}
+    small=[box for box in boxes if box not in seen and box[1]>0 and box[3]<len(area)
+           and 30*scale<=box[2]-box[0]<=55*scale and 28*scale<=box[3]-box[1]<=45*scale]
+    if small:
+        pad=round(6*scale)
+        crops=[area[y+pad:b-pad,x+pad:r-pad] for x,y,r,b,_ in small]
+        words,_=engine().text_rec(crops,False)
+        for box,(text,score,*_) in zip(small,words):
+            x,y,r,b,_=box
+            if score>=.88 and re.fullmatch(r'[0-9一-龥]{1,2}',text.strip()):
+                rows.append((y/scale,x/scale,r/scale,b/scale,text.strip(),box))
     lines=[]
     for y,x,r,b,text,bubble in sorted(rows):
         if lines and abs(y-lines[-1][0])<5 and bubble==lines[-1][5]:
