@@ -45,10 +45,10 @@ class ChecklistDelivery(unittest.TestCase):
                 wx_access.publish(driver,self.i,chats,'❌1 按钮换成蓝色')
             driver.grab.assert_not_called()
 
-    def simulate(self,after,fail=False):
+    def simulate(self,after,fail=False,brief=False):
         import history_capture as h
         self.driver=driver=Mock()
-        expected='✅1 放大标题\n❌2 按钮换成蓝色'
+        expected='【当日简报】\n已完成设计' if brief else '✅1 放大标题\n❌2 按钮换成蓝色'
         layout=([(self.name,90)],self.name,(300,80,800,430),61,1)
         root=Mock()
         value=root.EditControl.return_value.GetValuePattern.return_value
@@ -67,12 +67,23 @@ class ChecklistDelivery(unittest.TestCase):
              patch.object(h,'visible',side_effect=[layout,(layout[0],after,*layout[2:])]), \
              patch('autochat.is_group_frame',return_value=True), \
              patch('reply.inspect_editor'),patch('reply.send_button',return_value=(800,600)):
-            wx_access.publish(driver,self.i,self.chats,expected)
+            deliver=wx_access.send_brief if brief else wx_access.publish
+            deliver(driver,self.i,self.chats,expected)
         value.SetValue.assert_called_once_with(expected)
 
     def test_verified_multiline(self):
         self.simulate(self.name)
         self.driver.send.assert_called_once()
+
+    def test_brief_delivery(self):
+        self.simulate(self.name,brief=True)
+        self.driver.send.assert_called_once()
+        with self.assertRaisesRegex(RuntimeError,'标题'):
+            self.simulate('别的群',brief=True)
+        self.driver.send.assert_not_called()
+        for chats in ([(self.i,self.name,'不监控')],self.chats+[(2,self.name,boards.INTERNAL)]):
+            with self.assertRaises(RuntimeError):
+                wx_access.send_brief(Mock(),self.i,chats,'今日进展')
 
     def test_change_after_draft(self):
         with self.assertRaisesRegex(RuntimeError,'标题'):

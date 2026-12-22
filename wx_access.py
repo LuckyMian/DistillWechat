@@ -117,14 +117,22 @@ def write_list(driver,key,text):
         if title(root)!=key: raise RuntimeError('群名变化')
         value.SetValue(text)
         if title(root)!=key or value.Value.replace('\r\n','\n')!=text:
-            raise RuntimeError('清单回读不一致，请检查草稿')
+            raise RuntimeError('正文回读不一致，请检查草稿')
+
+
+def send_brief(driver,chat_id,chats,text):
+    import reply
+    from categories import PROJECTS, NOTICE, PERSONAL_GROUP
+    key=reply.validate(chat_id,'简报',chats)
+    if not text.strip() or len(text)>1800 or any(c!='\n' and not c.isprintable() for c in text):
+        raise RuntimeError('请核对简报，正文限 1–1800 字，请移除特殊控制字符')
+    group=any(i==chat_id and cat in (*PROJECTS,NOTICE,PERSONAL_GROUP) for i,_,cat in chats)
+    _send_multiline(driver,key,text,group)
 
 
 def publish(driver,chat_id,chats,text):
     """Send one verified multiline checklist. No Enter key or automatic retry."""
-    import history_capture as history
     import reply
-    import autochat
     key=reply.validate(chat_id,'清单',chats)
     project=any(i==chat_id and cat=='内部项目群' for i,_,cat in chats)
     if not project and key!='文件传输助手':
@@ -132,6 +140,13 @@ def publish(driver,chat_id,chats,text):
     if driver.lease is None or not text or len(text)>1800 or not all(
             re.fullmatch(r'[✅❌]\d+ [^@＠\r\n]+',line) for line in text.split('\n')):
         raise RuntimeError('未接管或清单格式异常')
+    _send_multiline(driver,key,text,project)
+
+
+def _send_multiline(driver,key,text,project):
+    import history_capture as history
+    import reply
+    import autochat
     if sessions().count(key)!=1:
         raise RuntimeError('目标不在可见会话列表或群名不唯一')
     frame=driver.grab()
@@ -158,7 +173,7 @@ def publish(driver,chat_id,chats,text):
         prior=messages(key).count(text)
         button=reply.send_button(frame,layout[4])
         if value.Value.replace('\r\n','\n')!=text or title(root)!=key:
-            raise RuntimeError('清单内容或会话变化')
+            raise RuntimeError('正文或会话变化')
         try:
             driver.send(frame,button)
             driver.check()

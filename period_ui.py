@@ -2,14 +2,27 @@
 import queue
 import threading
 from pathlib import Path
-from PySide6.QtCore import QDateTime, QTime, QTimer
-from PySide6.QtWidgets import QDateEdit, QDateTimeEdit, QPlainTextEdit, QComboBox
+from PySide6.QtCore import QDateTime, QTime, QTimer, Qt
+from PySide6.QtWidgets import QDateEdit, QDateTimeEdit, QPlainTextEdit, QComboBox, QMessageBox
 from desktop import dialog, panel, label, button, combo, save_file
 from ledger import DOMAINS
 from categories import PROJECTS, FILTERS, ALL_PROJECTS, matches
 import period_report as report
 import cloud_key
 import task_boards
+import history_capture
+import wx_access
+
+
+def confirm_brief(win,name,body):
+    box=QMessageBox(win)
+    box.setWindowTitle('确认发送当日简报')
+    box.setTextFormat(Qt.PlainText)
+    box.setText(f'发送给「{name}」？请核对内容和收件人，发送时请勿操作微信。\n\n{body}')
+    send=box.addButton('确认发送',QMessageBox.AcceptRole)
+    box.setDefaultButton(box.addButton('取消',QMessageBox.RejectRole))
+    box.exec()
+    return box.clickedButton()==send
 
 
 def morning(now):
@@ -122,6 +135,44 @@ def choose(d,changes=False):
     stop = threading.Event()
     win.finished.connect(lambda _:stop.set())
     win.destroyed.connect(lambda:stop.set())
+    brief=False
+
+    def send_brief():
+        body=text.toPlainText().strip()
+        key=target.currentData()
+        name=target.currentText()
+        if not brief or not key or not body or len(body)>1800:
+            status.setText('请选择收件会话，简报限 1–1800 字')
+            return
+        gen,lease,session=d.generation,d.lease,d.capture
+        def valid():
+            return not stop.is_set() and gen==d.generation and lease is d.lease and session is d.capture
+        if not confirm_brief(win,name,body): return
+        if not valid() or d.busy or d.composer.pending:
+            status.setText('微信忙或状态已变化，请稍后重新确认')
+            return
+        chats=[tuple(r) for r in d.store.db.execute('SELECT id,name,cat FROM chats')]
+        if not any(i==key and n==name and c!='不监控' for i,n,c in chats):
+            status.setText('目标会话已变化，请重新打开窗口')
+            return
+        if lease is None: d.link.reset()
+        def deliver():
+            try:
+                driver=history_capture.Driver(valid)
+                driver.lease,driver.capture,driver.operation=lease,session,'发送简报'
+                wx_access.send_brief(driver,key,chats,body)
+            except RuntimeError as exc: return str(exc)
+            except Exception: return '微信操作中断，请核对草稿和发送记录'
+        def finish(error):
+            message=error or f'已点击发送给「{name}」，未确认送达'
+            d.status(message)
+            if stop.is_set(): return
+            win.setEnabled(True)
+            delivery_status.setText(message)
+            if not error: send.setEnabled(False)
+        win.setEnabled(False)
+        delivery_status.setText('正在核对微信会话和简报内容…')
+        d.work(deliver,finish)
 
     def changes_mode():
         return changes and mode.currentText()==report.CHANGES
@@ -132,6 +183,10 @@ def choose(d,changes=False):
 
     def reset(*_):
         text.clear()
+        text.setReadOnly(True)
+        if not changes:
+            delivery.container.hide()
+            delivery_status.hide()
         status.setText('按记录时间，含起止时刻')
         save.setEnabled(False)
 
@@ -173,7 +228,10 @@ def choose(d,changes=False):
         text.setPlainText(content)
         save.setEnabled(True)
 
-    def run(only_preview=False):
+    def run(only_preview=False,daily=False):
+        nonlocal brief
+        brief=daily
+        if daily: today()
         reset()
         try: title,data = snapshot()
         except ValueError as e:
@@ -207,7 +265,7 @@ def choose(d,changes=False):
         def worker():
             try:
                 if not changes:
-                    result = report.document(title,data,ask,progress)
+                    result = report.document(title,data,ask,progress,brief=daily)
                     if not stop.is_set(): events.put(('done',result))
                     return
                 sections = report.summarize(data,fixed,progress)
@@ -218,6 +276,7 @@ def choose(d,changes=False):
         status.setText('正在本机整理…' if changes else '正在请求 DeepSeek…')
         form.container.setEnabled(False)
         execute.setEnabled(False)
+        if not changes: generate.setEnabled(False)
         preview.setEnabled(False)
         cancel.show()
         timer.start(150)
@@ -232,6 +291,7 @@ def choose(d,changes=False):
             timer.stop()
             form.container.setEnabled(True)
             execute.setEnabled(True)
+            if not changes: generate.setEnabled(True)
             preview.setEnabled(True)
             cancel.hide()
             if kind=='error':
@@ -240,11 +300,18 @@ def choose(d,changes=False):
             else:
                 output(value)
                 status.setText('部分完成 · 可导出已有内容' if '> **未完成**' in value else '已完成 · 请核对引用')
+                if brief:
+                    text.setReadOnly(False)
+                    status.setText('简报可直接编辑')
+                    delivery.container.show()
+                    delivery_status.setText('请核对简报，并确保目标在微信会话列表中可见。')
+                    delivery_status.show()
+                    send.setEnabled(target.currentIndex()>0)
             break
 
     def export():
         ext = '.txt' if changes else '.md'
-        name = mode.currentText() if changes else '聊天纪要-'+value_of(start).toString('yyyyMMdd-HHmm')
+        name = mode.currentText() if changes else ('当日简报-' if brief else '聊天纪要-')+value_of(start).toString('yyyyMMdd-HHmm')
         path = save_file(name+ext,ext,win)
         if path:
             try:
@@ -256,6 +323,28 @@ def choose(d,changes=False):
     timer.timeout.connect(poll)
     preview = button(actions,'预览修改线索',lambda:run(True))
     execute = button(actions,'千问 4B 汇总' if changes else '发送至 DeepSeek 并生成',run,True)
+    if not changes:
+        generate=button(actions,'生成当日简报',lambda:run(daily=True))
+        generate.setToolTip('使用 DeepSeek 汇总所选归属和分类今天零点至今的记录，预览后可发送到微信')
+        delivery=panel(layout,True)
+        label(delivery,'发送到微信')
+        target=QComboBox()
+        target.setAccessibleName('收件会话')
+        target.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        target.addItem('请选择收件会话',None)
+        saved=d.store.pref('brief_target')
+        for c in d.store.db.execute("SELECT id,name FROM chats WHERE cat!='不监控' ORDER BY name"):
+            target.addItem(c['name'],c['id'])
+            if saved==str(c['id']): target.setCurrentIndex(target.count()-1)
+        delivery.addWidget(target,1)
+        send=button(delivery,'发送简报',send_brief,True)
+        delivery_status=label(layout,'')
+        delivery_status.setWordWrap(True)
+        def select_target(index):
+            d.store.set('brief_target',str(target.currentData() or ''))
+            send.setEnabled(index>0)
+            delivery_status.clear()
+        target.currentIndexChanged.connect(select_target)
     cancel = button(actions,'取消并关闭',win.reject)
     cancel.hide()
     save = button(actions,'导出文本' if changes else '导出 Markdown',export)
