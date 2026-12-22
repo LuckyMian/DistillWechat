@@ -155,6 +155,55 @@ class GroupTests(unittest.TestCase):
         self.s.ingest(i,[('设计师',body,'2026-12-22 11:59')],'窗口 OCR')
         self.assertEqual(len(self.s.rows(i)),2)
 
+    def test_white_table_viewer_match(self):
+        import cv2,numpy as np
+        from project_images import document_match
+        def table(seed):
+            image=np.full((720,1100,3),255,np.uint8)
+            rng=np.random.default_rng(seed)
+            for y in range(0,720,80):
+                cv2.line(image,(0,y),(1099,y),(0,0,0),2)
+                text=''.join(rng.choice(list('ABCDEF0123456789'),14))
+                cv2.putText(image,text,(250,y+52),0,1.3,(0,0,0),3)
+            cv2.line(image,(210,0),(210,719),(0,0,0),2)
+            frame=np.full((840,1102,3),36,np.uint8)
+            frame[60:780,1:1101]=image
+            return image,frame
+        image,frame=table(1)
+        small=cv2.resize(image,(220,144),interpolation=cv2.INTER_AREA)
+        self.assertTrue(document_match(small,frame))
+        self.assertIsNone(document_match(small,table(2)[1]))
+        self.assertIsNone(document_match(small,np.full_like(frame,255)))
+
+    def test_manual_image_upgrade_outside_projects(self):
+        from app import application,Desk,QWidget
+        from PySide6.QtWidgets import QPushButton
+        from dataclasses import replace
+        from chat_media import extract
+        from sample_ui import media_sample
+        qt=application()
+        root=QWidget()
+        d=Desk(root,self.s.home/'image')
+        try:
+            i=d.store.add('通知测试',NOTICE)
+            clip=extract(media_sample())[0]
+            d.store.store_capture(i,[('甲',clip.marker)],[clip])
+            d.refresh()
+            d.preview_image(d.store.linked_media(i,clip.marker))
+            next(b for b in root.findChildren(QPushButton) if b.text()=='采集大图').click()
+            d.work=lambda fn,finish,**kwargs:finish(fn())
+            with patch('history_capture.Driver'),patch('project_images.capture_visible',
+                    return_value=replace(clip,large=b'verified')) as capture,patch.object(d,'preview_image') as preview:
+                d.tick()
+                self.assertEqual(capture.call_args.args[1:],('通知测试',clip.marker))
+                self.assertEqual(preview.call_args.args[0]['source'],'微信查看器大图')
+            self.assertEqual(len(d.store.rows(i)),1)
+            self.assertEqual(d.entries.topLevelItem(0).text(0),'大图')
+        finally:
+            d.store.db.close()
+            root.close()
+            root.deleteLater()
+
     def test_viewer_image(self):
         import cv2,numpy as np
         from chat_media import Clip

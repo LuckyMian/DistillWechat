@@ -1,5 +1,5 @@
 """Qt presentation and interaction primitives for DistillWechat."""
-from PySide6.QtCore import Qt, QRect
+from PySide6.QtCore import Qt, QRect, QSize
 from PySide6.QtGui import QColor, QPainter, QPen, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
@@ -419,6 +419,7 @@ def build_ui(d):
     label(log,'Ctrl / Shift 多选后点「替我处理」教千问  ·  分组为微信时间线索，采为采集时间  ·  双击核对原文')
     d.entries = Table(log,[('状态',66),('时间',166),('发言人',90),('分类',94),('时间线索',100),('内容',220)])
     d.entries.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
+    d.entries.setIconSize(QSize(42,30))
     d.entries.setToolTip('联动时滚到顶部继续上翻，可读取微信当前聊天的更早消息')
     d.entries.itemDoubleClicked.connect(d.view)
     actions = panel(tasks,True)

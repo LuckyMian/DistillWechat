@@ -34,6 +34,7 @@ class Desk:
         self.unread=set()
         self.visited=set()
         self.requested=None
+        self.pending_image=None
         self.last_monitor_status=None
         self.history_progress=queue.Queue()
         self.generation=0
@@ -78,7 +79,7 @@ class Desk:
             '① 启动时恢复上次档案和布局，自动联动微信。请确认登录账号一致。折叠和不监控的会话会跳过。\n\n'
             '② 粘贴文字或导入 TXT。支持“2026-12-20 15:20 小林：明天开会”。双击记录可修正。\n\n'
             '③ 自动识别时，两侧会话列表可同步滚动和选择，切换可能标为已读。记录到顶继续上滚可读取更早消息。「恢复接管」会锁定微信并开启自动切换，「解锁微信」返回双向联动。\n\n'
-            '④ 项目群在接管监控或补采时会尝试打开图片，保存核验过的查看器大图。失败时保留快照，可再次补采。双击图片可查看尺寸并另存。\n\n'
+            '④ 双击图片查看尺寸或另存。保持微信当前会话和图片完整可见，在快照预览点「采集大图」。项目群接管或补采时还会自动尝试采集大图。\n\n'
             '⑤ 整理文档为自动生成的 Markdown，手工编辑前请另存。打印预览在浏览器打开，可打印成 PDF。\n\n'
             '⑥ 本地 AI 需另配 Ollama 模型。离线要点和 OCR 无需该服务。退出软件会停止监控。')
 
@@ -263,6 +264,7 @@ class Desk:
                     if large:
                         key=large['key'][:12]
                         if item.text(0)=='图片': item.setText(0,'大图')
+                    item.setText(5,'大图 · 双击查看' if large else '快照 · 双击查看或采集大图')
                 if key in self.thumbnails: item.setIcon(5,self.thumbnails[key])
         else: self.thumbnails.clear()
         self.refresh_tasks()
@@ -457,10 +459,49 @@ class Desk:
             dest=save_file(parent=w,initialfile=path.name[13:],defaultextension=path.suffix)
             if dest and Path(dest).resolve()!=path: shutil.copyfile(path,dest)
         a=panel(layout,True)
+        if item['source'].endswith('图片快照') and item['chat']==self.current:
+            marker='[图片] '+item['key'][:12]
+            def collect():
+                i=item['chat']
+                if self.current!=i or self.need()!=i: raise ValueError('请先选中对应会话')
+                w.close()
+                large=self.store.has_large(i,marker)
+                if large: return self.preview_image(large)
+                self.pending_image=(self.generation,i,marker)
+                self.status('已排队采集大图，请保持微信会话和图片完整可见，暂时不要操作键鼠')
+            button(a,'查看大图' if self.store.has_large(self.current,marker) else '采集大图',collect,True)
         button(a,'另存为',save,True)
         button(a,'打开所在目录',lambda:os.startfile(path.parent))
         button(a,'关闭',w.reject)
         w.show()
+
+    def collect_image(self,gen,i,marker):
+        import project_images
+        def valid(): return self.generation==gen and self.current==i
+        chat=self.store.chat(i)
+        if not valid() or not chat or chat['cat']==CATS[-1]:
+            self.status('会话或监控状态已变化，取消采集大图')
+            return
+        key=vision.normalize(chat['name'])
+        session,lease=self.capture,self.lease
+        def run():
+            driver=history.Driver(valid)
+            driver.lease=lease
+            driver.capture=session
+            return project_images.capture_visible(driver,key,marker)
+        def finish(clip):
+            if not valid(): return
+            if not clip or clip.marker!=marker or not clip.large:
+                self.status('未核实大图，已保留快照。请在微信显示完整会话行和图片，关闭查看器后重试')
+                return
+            self.store.store_capture(i,[],[clip])
+            self.large_images.pop(i,None)
+            self.store.report(i)
+            self.details()
+            self.status('已采集大图，双击原记录可查看')
+            self.preview_image(self.store.has_large(i,marker))
+        self.status('正在核对微信图片，请暂时不要操作键鼠…')
+        self.work(run,finish,quiet=True)
 
     def copy_files(self,i,paths,src):
         home=self.store.home
@@ -757,6 +798,10 @@ class Desk:
             self.status('微信窗口已变化或接管失效，监控已暂停')
             return
         if self.composer.pending: return
+        if self.pending_image and not self.busy:
+            request,self.pending_image=self.pending_image,None
+            self.collect_image(*request)
+            return
         if self.requested and not self.busy:
             target=self.requested
             self.requested=None
@@ -879,7 +924,9 @@ class Desk:
                 if n or count: copied.add(i)
                 total=len(text) if isinstance(text,list) else len(text.splitlines())
                 where='已选会话' if i==self.current else '其他会话'
-                msg=f'{where} · 识别 {total} 条 · 新增或更新 {count} 条 · 图片 {n} 个'
+                images=len({clip.marker for clip in pics if clip.kind=='图片'})
+                msg=f'{where} · 识别 {total} 条 · 新增或更新 {count} 条'
+                if images: msg+=f' · 图片 {images} 张（新增 {n}，已有 {images-n}）'
             for i in copied: self.store.report(i)
             if copied: self.details()
             if ai_failed: msg+=' · 视觉模型失败，已跳过未审核图片'
