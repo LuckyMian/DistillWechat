@@ -196,7 +196,7 @@ class Desk:
         self.domain.setCurrentIndex(self.domain.findText(c['domain']) if c else -1)
         self.domain.setEnabled(bool(c))
         self.title.setToolTip(self.title.text())
-        selected=self.entries.selected_id()
+        selected=[item.data(0,Qt.UserRole) for item in self.entries.selectedItems()]
         scroll=self.entries.verticalScrollBar()
         view=scroll.value() if scroll.value()<scroll.maximum() else None
         for t in [self.entries,self.tasks,self.assets]: t.clear()
@@ -210,8 +210,10 @@ class Desk:
                     if marker_key(r['body']): state=r['body'][1:3]
                     stamp=('采 ' if '采集时间' in r['source'] else '')+r['stamp']
                     self.entries.append(('完成' if r['done'] else state,stamp,r['author'],r['tags'],r['due'],r['body']),str(r['id']))
-            if selected in self.entries.rows:
-                self.entries.reveal(selected)
+            remaining=[key for key in selected if key in self.entries.rows]
+            if remaining:
+                self.entries.reveal(remaining[0])
+                for key in remaining[1:]: self.entries.rows[key].setSelected(True)
             elif view is not None:
                 self.entries.doItemsLayout()
                 scroll.setValue(view)

@@ -2,8 +2,8 @@
 import queue
 import threading
 from pathlib import Path
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QLineEdit,QPlainTextEdit,QFileDialog
+from PySide6.QtCore import QTimer,Qt
+from PySide6.QtWidgets import QLineEdit,QPlainTextEdit,QFileDialog,QCheckBox
 import assistant_actions as actions
 import task_boards as boards
 import cloud_key
@@ -18,20 +18,25 @@ def open_action(d,selected=None,parent=None):
     if not d.twin.allowed(i): return
     history=boards.history(d.store,i,images=True)
     if selected is None:
-        rid=d.entries.selected_id()
-        selected=[r for r in history if str(r['id'])==str(rid)] if rid else history[-1:]
+        keys={str(item.data(0,Qt.UserRole)) for item in d.entries.selectedItems()}
+        selected=[r for r in history if str(r['id']) in keys] if keys else history[-1:]
     if not selected:
         d.status('请先选中一条已采集的正文或附件消息')
         return
     name=d.store.chat(i)['name']
     ids=[r['id'] for r in selected]
     start=next((n for n,r in enumerate(history) if r['id']==ids[0]),0)
-    previous=history[max(0,start-5):start]
+
     state=boards.settings(d.store,i)
     rules=state.get('routes',[])
     suggested=d.composer.suggestions.get(i)
+    if len(ids)==1:
+        selected=actions.bundle(history[max(0,start-1):start+1],rules)
+        ids=[r['id'] for r in selected]
+        start-=len(ids)-1
+    previous=history[max(0,start-5):start]
     win,layout=dialog(parent or d.root,'千问 8B · 替我处理')
-    win.resize(820,630)
+    win.resize(930,min(790,win.screen().availableGeometry().height()-60))
     label(layout,name,'heading')
     text='\n'.join(r['author']+'：'+r['body'] for r in selected)
     source=label(layout,f'所选 {len(ids)} 条  ·  '+text[:240])
@@ -46,12 +51,26 @@ def open_action(d,selected=None,parent=None):
     why.setMaxLength(300)
     why.setPlaceholderText('遇到什么情况应这样处理？可以改写千问的判断依据')
     layout.addWidget(why)
+    detail=QLineEdit()
+    detail.setPlaceholderText('仅本次的看图说明，例如「配楼照片，供 3D 建模参考」 · 会出现在分析预览中')
+    detail.setVisible(bool(actions.documents(selected)))
+    layout.addWidget(detail)
     explain=label(layout,'')
     explain.setWordWrap(True)
     output=QPlainTextEdit()
     output.setReadOnly(True)
     output.setPlainText(text)
     layout.addWidget(output,1)
+    dialogue=[]
+    learning={}
+    teaching=panel(layout,True)
+    instruction=QPlainTextEdit()
+    instruction.setFixedHeight(70)
+    instruction.setPlaceholderText('教千问 · 例如：@云天明、欧阳老师都是叫我。前面的文件是给我的，先收纳，再用 DeepSeek 判断用途。可以继续纠正。')
+    teaching.addWidget(instruction,1)
+    collect=QCheckBox('收纳到本会话附件')
+    collect.setVisible(bool(actions.documents(selected)))
+    teaching.addWidget(collect)
     draft=QLineEdit()
     draft.setPlaceholderText('可编辑回复草稿')
     draft.hide()
@@ -67,7 +86,7 @@ def open_action(d,selected=None,parent=None):
     def worker(fn,done):
         if timer.isActive(): return
         bar.parentWidget().setEnabled(False)
-        for widget in (goal,why,tool): widget.setEnabled(False)
+        for widget in (goal,why,tool,instruction,learn,collect,detail): widget.setEnabled(False)
         def run():
             try: results.put((done,fn(),None))
             except Exception as e: results.put((done,None,str(e)[:160]))
@@ -77,7 +96,7 @@ def open_action(d,selected=None,parent=None):
         if results.empty(): return
         timer.stop()
         bar.parentWidget().setEnabled(True)
-        for widget in (goal,why,tool): widget.setEnabled(True)
+        for widget in (goal,why,tool,instruction,learn,collect,detail): widget.setEnabled(True)
         done,value,error=results.get_nowait()
         if not current(): note.setText('会话已变化，请重新打开')
         elif error: note.setText('未完成 · '+error)
@@ -90,20 +109,55 @@ def open_action(d,selected=None,parent=None):
         preview.clear()
         execute_button.setText('执行任务')
         mode=tool.currentText()
-        scope='本会话后续 Word 附件' if docs and mode in (actions.LOCAL,actions.CLI) else '本会话相似消息'
-        explain.setText('保存后用于'+scope+'。'+('DeepSeek CLI 可能把内容发送到云端，调用前会展示材料并确认。'
+        scope='本会话相似消息'
+        if docs and mode in (actions.LOCAL,actions.CLI): scope='本会话后续 Word 附件'
+        if learning.get('addressed'): scope+=' · 仅点名 '+ ' / '.join(learning['aliases'])
+        explain.setText('保存后用于'+scope+'。'+('DeepSeek 只接收任务、文字和 OCR，看不到原图。云端调用前需核对预览。'
             if mode==actions.CLI else '本机处理，结果不会自动发送。'))
         use.setEnabled(False)
+    def transcript():
+        output.setPlainText(text+'\n\n'+'\n\n'.join('我：'+t['我']+'\n千问：'+t['千问'] for t in dialogue))
+        output.verticalScrollBar().setValue(output.verticalScrollBar().maximum())
+    def teach():
+        message=instruction.toPlainText().strip()
+        if not message or not current(): return
+        turns=dialogue+[{'我':message}]
+        def understood(result):
+            dialogue.append({'我':message,'千问':result['why']+' → '+result['tool']+' · '+result['goal']+
+                '（本人称呼：'+('、'.join(result['aliases']) or '未指定')+'）'})
+            instruction.clear()
+            ready(dict(result,dialogue=list(dialogue)))
+            note.setText('可继续补充，确认理解后点「记住处理方式」。章北海和飞书尚未接入。')
+        note.setText('千问正在本机理解你的描述…')
+        worker(lambda:actions.interpret(selected,turns),understood)
+    learn=button(teaching,'教千问 / 继续纠正',teach,True)
     def ready(result):
+        if 'dialogue' in result:
+            learning.update(result)
+            if result.get('ids',ids)==ids:
+                dialogue[:]=result['dialogue']
+                detail.setText(result.get('detail',''))
+            else:
+                dialogue[:]=[{'我':'沿用本会话示范，我的称呼有：'+'、'.join(result['aliases']),
+                              '千问':result['tool']+' · '+result['goal']}]
+                learning.update(dialogue=list(dialogue),detail='')
+            collect.setChecked(result['collect'])
+            transcript()
         tool.setCurrentText(result['tool'])
         goal.setText(result['goal'])
-        why.setText(result['why'])
+        why.setText('匹配本会话已学习的处理方式' if result.get('ids',ids)!=ids else result['why'])
         update()
         note.setText('已匹配你教过的处理方式' if 'ids' in result else '可修改建议后保存，或直接执行本次任务')
     def save():
         if not current(): return
         state=boards.settings(d.store,i)
-        try: actions.teach(state,selected,tool.currentText(),goal.text(),why.text())
+        if instruction.toPlainText().strip():
+            note.setText('请先点「教千问 / 继续纠正」让千问理解输入')
+            return
+        if (collect.isChecked() or detail.text()) and not learning:
+            learning.update(aliases=[],addressed=False,dialogue=[])
+        if learning: learning.update(collect=collect.isChecked(),detail=detail.text())
+        try: actions.teach(state,selected,tool.currentText(),goal.text(),why.text(),learning)
         except ValueError as e:
             note.setText(str(e))
             return
@@ -170,10 +224,16 @@ def open_action(d,selected=None,parent=None):
         worker(lambda:actions.compose(job,task,reason,text,result),drafted)
     def execute():
         if not current(): return
+        if instruction.toPlainText().strip():
+            teach()
+            return
         draft.hide()
         follow.hide()
         mode=tool.currentText()
         use.setEnabled(False)
+        if docs and collect.isChecked() and mode not in (actions.LOCAL,actions.CLI):
+            note.setText('收纳 Word 附件请选择千问或 DeepSeek 分析材料，或取消勾选收纳')
+            return
         if mode in (actions.PASS,actions.REVIEW):
             note.setText('已跳过，无需回复' if mode==actions.PASS else '请人工核对，未调用外部工具')
             return
@@ -211,9 +271,58 @@ def open_action(d,selected=None,parent=None):
                     if path.name.casefold()!=doc.casefold():
                         note.setText('文件名与消息不一致，请核对附件')
                         return
+                    if collect.isChecked():
+                        try:
+                            if not d.store.archive(i,path,'替我处理') and not actions.attachment(d.store,i,doc):
+                                note.setText('未能确认收纳，请核对会话类型和重复文件')
+                                return
+                        except OSError as e:
+                            note.setText('收纳失败 · '+str(e))
+                            return
                 files.append((doc,path))
             note.setText('本机读取 Word 正文和内嵌图片文字…')
-            worker(lambda:text+'\n'+'\n'.join(doc+'\n'+actions.doc_text(path) for doc,path in files),material_ready)
+            context=text+('\n本次用户说明：'+detail.text() if detail.text() else '')
+            worker(lambda:context+'\n'+'\n'.join(doc+'\n'+actions.doc_text(path) for doc,path in files),material_ready)
+    def photos():
+        from zipfile import ZipFile,BadZipFile
+        from PySide6.QtGui import QPixmap
+        path=actions.attachment(d.store,i,docs[0]) if len(docs)==1 else None
+        if not path:
+            chosen,_=QFileDialog.getOpenFileName(win,'查看所选 Word 的配图','','Word 文档 (*.docx)')
+            if not chosen: return
+            path=Path(chosen)
+            if path.name.casefold() not in [doc.casefold() for doc in docs]:
+                note.setText('文件名与消息不一致')
+                return
+        try:
+            with ZipFile(path) as z:
+                images=[p for p in z.infolist() if p.filename.lower().startswith('word/media/')
+                        and p.filename.lower().endswith(('.jpg','.jpeg','.png','.bmp'))]
+                if not images:
+                    note.setText('没有可预览的配图')
+                    return
+                viewer,page=dialog(win,'本机看图 · 关闭后可填写本次说明')
+                picture=label(page,'')
+                controls=panel(page,True)
+                index=0
+                def display(delta):
+                    nonlocal index
+                    index=(index+delta)%len(images)
+                    info=images[index]
+                    pix=QPixmap()
+                    try:
+                        if info.file_size<=20000000 and pix.loadFromData(z.read(info)):
+                            picture.setPixmap(pix.scaled(720,480,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+                        else: picture.setText('图片过大或无法读取')
+                    except (OSError,BadZipFile,RuntimeError): picture.setText('图片读取失败')
+                    count.setText(f'{index+1} / {len(images)}')
+                button(controls,'上一张',lambda:display(-1))
+                count=label(controls,'')
+                button(controls,'下一张',lambda:display(1))
+                display(0)
+                viewer.exec()
+        except (OSError,BadZipFile) as error: note.setText('无法读取文档 · '+str(error))
+    if docs: button(row,'本机看图',photos)
     def transfer():
         if not current() or d.composer.pending: return
         if d.composer.edit.text() and not confirm('已有草稿','替换回复框中的内容？'): return
@@ -227,6 +336,8 @@ def open_action(d,selected=None,parent=None):
             d.twin.transferred[i]=(ids[-1],selected[-1]['body'],value)
         d.composer.edit.setText(value)
         win.accept()
+    if d.store.chat(i)['cat']==boards.INTERNAL:
+        button(bar,'清单教学',d.boards.teach)
     button(bar,'记住处理方式',save)
     button(bar,'移除示范',forget)
     bar.addStretch()
@@ -235,9 +346,12 @@ def open_action(d,selected=None,parent=None):
     execute_button=button(bar,'执行任务',execute,True)
     button(bar,'关闭',win.reject)
     tool.currentTextChanged.connect(update)
+    goal.textChanged.connect(update)
+    detail.textChanged.connect(update)
+    collect.toggled.connect(update)
     update()
     win.open()
-    if suggested and ids==[suggested[0]] and selected[0]['body']==suggested[1]:
+    if suggested and selected==history[-len(ids):] and ids[-1]==suggested[0] and selected[-1]['body']==suggested[1] and len(ids)==len(actions.bundle(history,rules)):
         ready(suggested[2])
         d.composer.suggestions.pop(i,None)
         d.composer.select(d.store.chat(i))

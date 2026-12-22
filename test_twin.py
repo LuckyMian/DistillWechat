@@ -11,6 +11,58 @@ import wx_memory as mem
 
 
 class TwinTest(unittest.TestCase):
+    def test_conversational_document_lesson(self):
+        import assistant_actions as a
+        import json
+        from PySide6.QtWidgets import QPushButton,QPlainTextEdit
+        from PySide6.QtCore import QTimer
+        self.s.ingest(self.i,[('甲','测试.docx10.8M微信电脑版'),('甲','@云天明')],'窗口 OCR')
+        rows=task_boards.history(self.s,self.i,images=True)
+        self.d.details()
+        for item in self.d.entries.rows.values(): item.setSelected(True)
+        self.d.details()
+        self.assertEqual(len(self.d.entries.selectedItems()),2)
+        answer=dict(tool=a.CLI,goal='判断用途',why='仅点名时收纳',collect=True,
+                    addressed=True,aliases=['云天明'],detail='配楼建模照片')
+        with patch('action_ui.threading') as threads,patch('localai.ask',return_value=json.dumps(answer)):
+            threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
+            win=self.d.composer.handle()
+            timer=win.findChild(QTimer)
+            timer.timeout.emit()
+            def click(name):
+                next(b for b in win.findChildren(QPushButton) if b.text()==name).click()
+            edit=win.findChildren(QPlainTextEdit)[1]
+            for msg in ('@我就收纳，交给DeepSeek','欧阳老师也是我'):
+                edit.setPlainText(msg)
+                click('教千问 / 继续纠正')
+                timer.timeout.emit()
+            click('记住处理方式')
+            file=self.s.home/'测试.docx'
+            file.write_bytes(b'test')
+            with patch('action_ui.QFileDialog.getOpenFileName',return_value=(str(file),'')), \
+                    patch('assistant_actions.doc_text',return_value='无文字'), \
+                    patch('assistant_actions.cli',return_value='dsh'),patch('assistant_actions.deepseek') as cloud:
+                self.d.boards.token='test'
+                click('执行任务')
+                timer.timeout.emit()
+                self.assertTrue(a.attachment(self.s,self.i,file.name).is_file())
+                self.assertIn('配楼建模照片',win.findChild(QPlainTextEdit).toPlainText())
+                cloud.assert_not_called()
+            win.reject()
+        rules=task_boards.settings(self.s,self.i)['routes']
+        self.assertEqual(len(rules[0]['dialogue']),2)
+        self.assertEqual(rules[0]['ids'],[r['id'] for r in rows])
+        batch=[dict(id=901,author='乙',body='新.docx'),dict(id=902,author='乙',body='欧阳老师，请看')]
+        self.assertEqual(a.bundle(batch,rules),batch)
+        self.assertEqual(a.plan(batch,[],rules)['tool'],a.CLI)
+        batch[1]['body']='@云天明明'
+        self.assertEqual(a.plan(batch,[],rules)['tool'],a.LOCAL)
+        batch[1].update(body='@云天明',author='丙')
+        self.assertEqual(a.bundle(batch,rules),batch[-1:])
+        batch[0].update(stamp='2026-01-01 10:00')
+        batch[1].update(author='乙',stamp='2026-01-01 11:00')
+        self.assertEqual(a.bundle(batch,rules),batch[-1:])
+
     def test_assistant_document_review(self):
         import assistant_actions as a
         from PySide6.QtWidgets import QPushButton,QPlainTextEdit

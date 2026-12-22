@@ -84,7 +84,9 @@ class Composer:
         i,(gen,rows,rules)=self.waiting.popitem()
         self.planning=True
         def run():
-            try: result=actions.plan(rows[-1:],rows[:-1],rules)
+            try:
+                batch=actions.bundle(rows,rules)
+                result=actions.plan(batch,rows[:-len(batch)],rules)
             except Exception: result=None
             self.results.put((i,gen,rows[-1],rules,result))
         threading.Thread(target=run,daemon=True).start()

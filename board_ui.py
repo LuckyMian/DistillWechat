@@ -39,7 +39,7 @@ class Boards:
         self.publish=check(actions,'清单变化时自动发回本群',False,self.authorize)
         actions.addStretch()
         button(actions,'登记记录',self.timeline)
-        button(actions,'教千问',self.teach)
+        button(actions,'清单教学',self.teach)
         button(actions,'整理最近 60 条',self.manual,True)
         button(actions,'发送当前清单',self.send)
         self.group=Table(page,[('编号',62),('状态',75),('修改要求',240),('提出人',100),
