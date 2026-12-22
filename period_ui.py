@@ -10,6 +10,8 @@ from ledger import DOMAINS
 from categories import PROJECTS, FILTERS, ALL_PROJECTS, matches
 import period_report as report
 import brief_names
+import learning
+import learning_ui
 import cloud_key
 import task_boards
 import history_capture
@@ -270,6 +272,7 @@ def choose(d,changes=False):
             return not stop.is_set()
         fixed = changes_mode()
         names=brief_names.load(d.store) if daily else None
+        memories=learning.report_notes(d.store,data) if daily else None
         if not changes:
             try:
                 token = d.boards.token or cloud_key.load(d.store.home)
@@ -283,7 +286,7 @@ def choose(d,changes=False):
         def worker():
             try:
                 if not changes:
-                    result = report.document(title,data,ask,progress,brief=daily,names=names)
+                    result = report.document(title,data,ask,progress,brief=daily,names=names,memories=memories)
                     if not stop.is_set(): events.put(('done',result))
                     return
                 sections = report.summarize(data,fixed,progress)
@@ -342,7 +345,7 @@ def choose(d,changes=False):
     preview = button(actions,'预览修改线索',lambda:run(True))
     execute = button(actions,'千问 4B 汇总' if changes else '发送至 DeepSeek 并生成',run,True)
     if not changes:
-        button(actions,'学习窗口',lambda:brief_names.learn(win,d.store))
+        button(actions,'学习窗口',lambda:learning_ui.open_chat(d,win,text.toPlainText() if brief and not text.isReadOnly() else ''))
         generate=button(actions,'生成当日简报',lambda:run(daily=True))
         generate.setToolTip('使用 DeepSeek 汇总所选归属和分类今天零点至今的记录，预览后可发送到微信')
         delivery=panel(layout,True)
@@ -377,7 +380,7 @@ def choose(d,changes=False):
         preview.hide()
         cat.currentIndexChanged.connect(reset)
         domain.currentIndexChanged.connect(reset)
-        hint.setText('生成时仅将符合所选归属、分类和时段的已监控会话名称、发言人、时间和已采集文字发送至 api.deepseek.com，可能产生费用。图片和文件仅含已有文字或标记。')
+        hint.setText('生成时将筛选范围内的会话名称、发言人、时间和已采集文字发至 api.deepseek.com，可能产生费用。当日简报还会使用确认的称呼、通用记忆和对应会话记忆。')
         reset()
     start.dateTimeChanged.connect(reset)
     end.dateTimeChanged.connect(reset)

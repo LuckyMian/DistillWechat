@@ -381,10 +381,10 @@ def build_ui(d):
     d.default_domain = combo(defaults,DOMAINS,d.store.pref('default_domain',DOMAINS[0]),
                              lambda _:d.store.set('default_domain',d.default_domain.currentText()))
     import period_ui
-    import brief_names
+    import learning_ui
     documents=panel(side,True)
     button(documents,'今日聊天文档 · DeepSeek',lambda:period_ui.choose(d),True)
-    button(documents,'学习窗口',lambda:brief_names.learn(root,d.store))
+    button(documents,'学习窗口',lambda:learning_ui.open_chat(d))
 
     heading = panel(main,True)
     d.title = label(heading,'','heading',1)

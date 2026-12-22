@@ -68,6 +68,81 @@ class PeriodTests(unittest.TestCase):
         next(b for b in win.findChildren(QPushButton) if b.text()=='保存学习').click()
         self.assertEqual(brief_names.load(self.s),{})
 
+    def test_learning_context_and_scope(self):
+        import learning
+        from unittest.mock import Mock
+        chat=self.group('设计组')
+        other=self.group('另一个项目')
+        excluded=self.group('忽略','公司','不监控')
+        with self.assertRaises(ValueError): learning.context(self.s,excluded,'问题')
+        learning.save(self.s,0,'notes',{'文风':'只写重点'})
+        learning.save(self.s,other,'notes',{'分工':'其他项目分工'})
+        learning.save(self.s,chat,'notes',{'分工':'小陈审核'})
+        first=learning.context(self.s,chat,'谁审核？')
+        self.assertEqual(len(first['微信摘录']),4)
+        self.assertNotIn('其他项目分工',str(first))
+        self.assertFalse(learning.context(self.s,0,'问题')['微信摘录'])
+        ask=Mock(return_value=json.dumps(dict(回答='他只审核。',建议=[
+            dict(类型='记忆',主题='分工',内容='张工审核，小陈出图'),
+            dict(类型='称呼',主题='wxid_abc',内容='张工')])))
+        turn=learning.respond(ask,first)
+        learning.save(self.s,chat,'thread',[turn])
+        self.assertEqual(learning.notes(self.s,chat)['分工'],'小陈审核')
+        self.assertEqual(learning.context(self.s,chat,'他是谁？')['最近对话'],[turn])
+        learning.confirm(self.s,chat,[turn])
+        self.assertEqual(learning.notes(self.s,chat),{'分工':'张工审核，小陈出图'})
+        self.assertEqual(learning.context(self.s,chat,'wxid_abc')['相关称呼'],{'wxid_abc':'张工'})
+        rows=report.records(self.s,self.start,self.end,chat=chat)
+        memories=learning.report_notes(self.s,rows)
+        summarize=Mock(return_value='已整理')
+        report.document('今日',rows,summarize,lambda *_:True,brief=True,memories=memories)
+        prompt=summarize.call_args.args[0]
+        self.assertIn('张工审核，小陈出图',prompt)
+        self.assertIn('只写重点',prompt)
+        self.assertNotIn('其他项目分工',prompt)
+        self.s.forget(chat)
+        self.assertFalse(learning.notes(self.s,chat))
+        self.assertFalse(learning.read(self.s,chat,'thread'))
+        self.assertTrue(learning.notes(self.s,0))
+        for raw in ('失败','null','{"回答":"好","建议":[{}]}'):
+            with self.assertRaises(ValueError):
+                learning.respond(Mock(return_value=raw),first)
+
+    @patch('learning_ui.task_boards.deepseek')
+    def test_learning_dialogue(self,deepseek):
+        import learning,learning_ui
+        from desktop import application
+        from types import SimpleNamespace
+        from PySide6.QtWidgets import QPushButton,QPlainTextEdit,QWidget,QTextBrowser
+        from PySide6.QtCore import QTimer,Qt
+        qt=application()
+        root=QWidget()
+        root.setAttribute(Qt.WA_DontShowOnScreen)
+        self.addCleanup(root.close)
+        d=SimpleNamespace(store=self.s,root=root,boards=SimpleNamespace(token='test'))
+        win=learning_ui.open_chat(d,root,'简报原文')
+        buttons={b.text():b for b in win.findChildren(QPushButton)}
+        edit=next(e for e in win.findChildren(QPlainTextEdit) if not e.isReadOnly())
+        timer=next(t for t in win.findChildren(QTimer) if t.parent() is win)
+        def send(text,answer,proposal):
+            edit.setPlainText(text)
+            deepseek.return_value.return_value=json.dumps(dict(回答=answer,建议=[dict(类型='记忆',主题='格式',内容=proposal)]))
+            with patch('learning_ui.threading.Thread') as worker:
+                buttons['发送给 DeepSeek · Ctrl+Enter'].click()
+                worker.call_args.kwargs['target']()
+            timer.timeout.emit()
+        send('简报太长了','只写重点吗？','只写重点')
+        self.assertIn('简报原文',deepseek.return_value.call_args.args[0])
+        send('对，但要保留期限','明白了','精简并保留期限')
+        self.assertIn('只写重点吗？',deepseek.return_value.call_args.args[0])
+        self.assertFalse(learning.notes(self.s,0))
+        buttons['记住这些'].click()
+        self.assertEqual(learning.notes(self.s,0),{'格式':'精简并保留期限'})
+        win.close()
+        reopened=learning_ui.open_chat(d)
+        self.assertIn('明白了',reopened.findChild(QTextBrowser).toPlainText())
+        reopened.close()
+
     def test_migration(self):
         path = self.home/'legacy'
         path.mkdir()
