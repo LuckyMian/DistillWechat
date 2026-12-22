@@ -343,7 +343,13 @@ class Boards:
         elif state.get('publish')!=c['name'] or state.get('attempt')==boards.signature(text):
             return False
         if d.busy or not d.lease or d.composer.pending: return False
+        return self.dispatch(i,text)
+
+    def dispatch(self,i,text,finished=None):
+        """Send exactly the reviewed text, independent of later board edits."""
+        d=self.d
         self.outbox.pop(i,None)
+        state=boards.settings(d.store,i)
         state['attempt']=boards.signature(text)
         boards.save(d.store,i,state)
         gen,epoch,lease,session=d.generation,self.epoch,d.lease,d.capture
@@ -357,6 +363,7 @@ class Boards:
             except RuntimeError as exc: return str(exc)
             except Exception: return '微信操作中断，请检查草稿和发送记录'
         def finish(msg):
+            if finished: finished()
             self.note.setText(msg)
             d.status(msg)
         d.work(run,finish)

@@ -11,6 +11,69 @@ import task_boards as boards
 import revisions
 
 
+def show_context(d,send):
+    i=d.current
+    chat=d.store.chat(i)
+    key=(i,chat['name'])
+    job=boards.plan(d.store,i,True)
+    win,layout=dialog(d.root,'整理上下文 · 修改意见')
+    win.resize(720,480)
+    label(layout,key[1],'heading')
+    output=QPlainTextEdit()
+    output.setReadOnly(True)
+    layout.addWidget(output,1)
+    note=label(layout,'')
+    note.setWordWrap(True)
+    bar=panel(layout,True)
+    bar.addStretch()
+    reviewed=''
+    def approve():
+        nonlocal reviewed
+        if not reviewed: return
+        text,reviewed=reviewed,''
+        win.accept()
+        send(key,text)
+    no=button(bar,'否',win.reject)
+    yes=button(bar,'是',approve,True)
+    yes.setAutoDefault(False)
+    yes.setEnabled(False)
+    no.setDefault(True)
+    win.open()
+    if not job:
+        note.setText('没有可整理的正文或图片，请先补采历史。')
+        return win
+    rows=job['selected']
+    note.setText(f'本机千问 8B 正在整理最近 {len(rows)} 条正文和图片…')
+    result=queue.Queue()
+    def run():
+        try:
+            items=[]
+            for n in range(0,len(rows),12):
+                items=knowledge.analyze(items,rows[n:n+12],job,rows[max(0,n-3):n])
+            result.put((revisions.render(items),None))
+        except Exception as exc:
+            result.put(('',str(exc)[:150]))
+    timer=QTimer(win)
+    def poll():
+        nonlocal reviewed
+        if result.empty(): return
+        timer.stop()
+        text,error=result.get_nowait()
+        output.setPlainText(text)
+        if error: note.setText('整理失败，未发送 · '+error)
+        elif not text: note.setText('未识别到修改意见，没有发送。')
+        elif len(text)>1800: note.setText('清单超过 1800 字，未发送。可复制后分段处理。')
+        elif not d.running or not d.lease: note.setText('微信未接管，当前仅预览。恢复接管后可重新整理发送。')
+        else:
+            reviewed=text
+            note.setText(f'是否将以上修改意见发送到「{key[1]}」？')
+            yes.setEnabled(True)
+    timer.timeout.connect(poll)
+    timer.start(120)
+    threading.Thread(target=run,daemon=True).start()
+    return win
+
+
 def open_lessons(board):
     d=board.d
     store=d.store

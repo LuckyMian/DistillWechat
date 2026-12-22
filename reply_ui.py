@@ -18,6 +18,9 @@ class Composer:
         self.edit.setClearButtonEnabled(True)
         self.edit.textChanged.connect(self.changed)
         bar.addWidget(self.edit,1)
+        self.organize = button(bar,'整理上下文',self.show_revisions)
+        self.organize.setToolTip('整理最近 60 条正文和图片，预览修改意见，确认后发送到本群')
+        self.organize.hide()
         button(bar,'像我回复',lambda:desk.twin.generate(selected=True))
         self.submit = button(bar,'发送到微信',self.send,True)
         self.edit.returnPressed.connect(self.send)
@@ -28,6 +31,7 @@ class Composer:
         self.submit.setEnabled(bool(text.strip()) and not self.pending)
 
     def select(self, chat):
+        self.organize.setVisible(self.company_project(chat))
         key = (chat['id'],chat['name']) if chat and chat['cat']!='不监控' else None
         if key != self.current:
             self.current = key
@@ -35,6 +39,41 @@ class Composer:
         self.edit.setEnabled(bool(key) and not self.pending)
         self.edit.setPlaceholderText(f'回复「{key[1]}」 · 回车确认发送' if key else '请选择允许监控的会话')
         self.submit.setEnabled(bool(key and self.edit.text().strip()) and not self.pending)
+
+    @staticmethod
+    def company_project(chat):
+        return bool(chat and chat['cat']=='内部项目群' and chat['domain']=='公司')
+
+    def show_revisions(self):
+        from teaching_ui import show_context
+        d=self.desk
+        if not self.pending and self.company_project(d.store.chat(d.current)):
+            return show_context(d,self.send_reviewed)
+
+    def send_reviewed(self,key,text):
+        d=self.desk
+        if self.pending or not text: return
+        gen,lease=d.generation,d.lease
+        self.pending=True
+        self.edit.setEnabled(False)
+        self.submit.setEnabled(False)
+        self.organize.setEnabled(False)
+        def finish():
+            self.pending=False
+            self.organize.setEnabled(True)
+            self.select(d.store.chat(d.current))
+        def start():
+            chat=d.store.chat(d.current)
+            if (not d.running or not lease or d.lease is not lease or d.generation!=gen
+                    or not self.company_project(chat) or (chat['id'],chat['name'])!=key):
+                finish()
+                d.status('未发送修改意见，请核对目标群及微信接管状态')
+            elif d.busy:
+                QTimer.singleShot(100,d.root,start)
+            else:
+                d.boards.dispatch(key[0],text,finish)
+        d.status('正在等待微信空闲并核对目标群…')
+        start()
 
     def send(self):
         d = self.desk

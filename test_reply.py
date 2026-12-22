@@ -54,6 +54,56 @@ class ReplyTest(unittest.TestCase):
             self.exercise(final=([],'',None,61,1))
         self.assertEqual(self.driver.send.call_count,3)
 
+    def test_company_revision_confirmation(self):
+        import tempfile
+        from app import Desk,QWidget,application
+        from PySide6.QtWidgets import QPushButton,QPlainTextEdit
+        from PySide6.QtTest import QTest
+        qt=application()
+        with tempfile.TemporaryDirectory() as home:
+            root=QWidget()
+            d=Desk(root,home)
+            try:
+                i=d.store.add('项目甲','内部项目群')
+                d.store.ingest(i,[('甲','调大标题')],'窗口 OCR')
+                d.current=i
+                d.details()
+                ui=d.composer
+                self.assertFalse(ui.organize.isHidden())
+                d.store.set_domain(i,'个人')
+                d.details()
+                self.assertTrue(ui.organize.isHidden())
+                d.store.set_domain(i,'公司')
+                d.details()
+                ui.edit.setText('原草稿')
+                d.running=True
+                d.next=float('inf')
+                d.lease=Mock()
+                d.work=lambda run,finish:finish(run())
+                with patch('teaching_ui.knowledge.analyze',return_value=[['调大标题','待改','甲','','调大标题']]), \
+                     patch('history_capture.Driver'),patch('wx_access.publish') as send:
+                    for action in ('否','关闭','是'):
+                        win=ui.show_revisions()
+                        buttons={b.text():b for b in win.findChildren(QPushButton)}
+                        self.assertFalse(buttons['是'].isEnabled())
+                        QTest.qWait(180)
+                        self.assertEqual(win.findChild(QPlainTextEdit).toPlainText(),'❌1 调大标题')
+                        send.assert_not_called()
+                        if action=='关闭': win.close()
+                        else: buttons[action].click()
+                    send.assert_called_once()
+                    self.assertEqual(send.call_args.args[1],i)
+                    self.assertEqual(send.call_args.args[-1],'❌1 调大标题')
+                    self.assertEqual(ui.edit.text(),'原草稿')
+                    d.store.set_domain(i,'个人')
+                    ui.send_reviewed((i,'项目甲'),'❌1 调大标题')
+                    send.assert_called_once()
+            finally:
+                d.running=False
+                d.store.db.close()
+                root.close()
+                root.deleteLater()
+
     def test_composer_drafts_and_cancel(self):
         import tempfile
         from app import Desk, QWidget, application, QMessageBox
