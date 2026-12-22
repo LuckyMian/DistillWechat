@@ -46,22 +46,35 @@ def window_info(hwnd):
     return frame,work,(ctypes.windll.user32.GetDpiForWindow(hwnd) or 96)/96
 
 
+MOVE_START, MOVE_END = 0x000A, 0x000B  # EVENT_SYSTEM_MOVESIZESTART / END
+WinEventProc=ctypes.WINFUNCTYPE(None,wintypes.HANDLE,wintypes.DWORD,wintypes.HWND,
+                              wintypes.LONG,wintypes.LONG,wintypes.DWORD,wintypes.DWORD)
+user32=ctypes.windll.user32
+user32.SetWinEventHook.restype=wintypes.HANDLE
+user32.SetWinEventHook.argtypes=(wintypes.DWORD,wintypes.DWORD,wintypes.HMODULE,
+                                 WinEventProc,wintypes.DWORD,wintypes.DWORD,wintypes.DWORD)
+user32.UnhookWinEvent.argtypes=(wintypes.HANDLE,)
+
+
 class WeChatDock(QObject):
     def __init__(self,desk):
         super().__init__(desk.root)
         self.d=desk
         self.root=root=desk.root
-        self.enabled=desk.store.pref('dock_wechat','1')=='1'
         self.collapsed=desk.store.pref('dock_closed','0')=='1'
-        self.attached=False
-        self.minimized=False
+        self.moving=False
+        self.last_frame=None
         self.target=None
         self.next_find=0
         self.foreground=None
-        self.flags=root.windowFlags()
-
-        # Use a single top-level window for taskbar, shutdown and profile
-        # switching. Small work areas can scroll the full workspace.
+        self.hook=None
+        self.callback=WinEventProc(self.move_event)
+        desk.floating_geometry=root.saveGeometry()
+        self.width=max(1100,min(1440,root.normalGeometry().width() if root.isMaximized() else root.width()))
+        root.setWindowState(Qt.WindowNoState)
+        root.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint)
+        root.setAttribute(Qt.WA_ShowWithoutActivating,True)
+        root.setAttribute(Qt.WA_QuitOnClose,True)
         content=QWidget()
         content.setObjectName('desk')
         content.setLayout(root.layout())
@@ -82,8 +95,6 @@ class WeChatDock(QObject):
         self.handle.clicked.connect(lambda:self.fold(False))
         outer.addWidget(self.handle)
         self.handle.hide()
-        self.toggle=QPushButton()
-        self.toggle.clicked.connect(self.toggle_mode)
         self.fold_button=QPushButton('收起')
         self.fold_button.setToolTip('收起到微信边缘，监控继续运行')
         self.fold_button.clicked.connect(lambda:self.fold(True))
@@ -91,36 +102,20 @@ class WeChatDock(QObject):
         self.close_button.setToolTip('退出 DistillWechat')
         self.close_button.clicked.connect(root.close)
         desk.toolbar.insertWidget(1,self.fold_button)
-        desk.toolbar.insertWidget(2,self.toggle)
         desk.toolbar.addWidget(self.close_button)
         self.timer=QTimer(self)
         self.timer.timeout.connect(self.sync)
 
     def show(self):
         self.controls()
+        self.root.winId()  # Allow run.ps1 to find the panel even while waiting for WeChat.
         self.sync()
-        if not self.root.isVisible(): self.root.show()
         self.timer.start(60)
 
     def controls(self):
-        self.toggle.setText('独立窗口' if self.attached else '取消吸附' if self.enabled else '吸附微信')
-        self.fold_button.setVisible(self.attached)
-        self.close_button.setVisible(self.attached)
-        folded=self.attached and self.collapsed
-        self.handle.setVisible(folded)
-        self.area.setVisible(not folded)
+        self.handle.setVisible(self.collapsed)
+        self.area.setVisible(not self.collapsed)
         self.root.layout().activate()
-
-    def toggle_mode(self):
-        self.enabled=not self.enabled
-        self.d.store.set('dock_wechat',str(int(self.enabled)))
-        self.next_find=0
-        if not self.enabled:
-            self.detach()
-            return
-        self.sync()
-        if not self.attached:
-            self.d.status('等待微信主窗口，登录并打开微信后将自动吸附')
 
     def fold(self,closed):
         self.collapsed=closed
@@ -128,54 +123,47 @@ class WeChatDock(QObject):
         self.controls()
         self.sync()
 
-    def attach(self):
-        root=self.root
-        self.d.floating_geometry=root.saveGeometry()
-        self.width=max(1100,min(1440,root.normalGeometry().width() if root.isMaximized() else root.width()))
-        self.attached=True
-        root.setAttribute(Qt.WA_ShowWithoutActivating,True)
-        root.setWindowState(Qt.WindowNoState)
-        root.setWindowFlags(self.flags | Qt.FramelessWindowHint)
-        self.controls()
-        root.show()
+    def watch(self,target):
+        if target==self.target: return
+        if self.hook:
+            user32.UnhookWinEvent(self.hook)
+            self.hook=None
+        self.target=target
+        self.moving=False
+        self.last_frame=None
+        self.foreground=None
+        if target:
+            # Out-of-context events arrive on the Qt thread. Keep polling for
+            # non-interactive moves and systems where the hook is unavailable.
+            self.hook=user32.SetWinEventHook(MOVE_START,MOVE_END,None,self.callback,target[1],0,0)
 
-    def detach(self):
-        if self.attached:
-            self.attached=False
-            self.minimized=False
-            self.root.setWindowFlags(self.flags)
-            self.controls()
-            self.root.restoreGeometry(self.d.floating_geometry)
-            del self.d.floating_geometry
-            self.root.show()
-            self.root.setAttribute(Qt.WA_ShowWithoutActivating,False)
-        else:
-            self.controls()
+    def move_event(self,hook,event,hwnd,obj,child,thread,timestamp):
+        if not self.target or hwnd!=self.target[0]: return
+        self.moving=event==MOVE_START
+        QTimer.singleShot(0,self,self.sync)
 
     def sync(self):
-        if not self.enabled: return
         try:
             now=time.monotonic()
             if now>=self.next_find:
                 self.next_find=now+1
-                self.target=None
-                self.target=vision.find(allow_minimized=True)
-            if not self.target: return
-            if not same(self.target) or not gui.IsWindowVisible(self.target[0]):
-                self.target=None
-                self.detach()
+                self.watch(vision.find(allow_minimized=True))
+            if not self.target or not same(self.target) or not gui.IsWindowVisible(self.target[0]):
+                self.watch(None)
+                self.root.hide()
                 return
             h=self.target[0]
-            if not self.attached: self.attach()
-            if gui.IsIconic(h):
-                if not self.minimized:
-                    self.minimized=True
-                    self.root.showMinimized()
+            if self.moving or gui.IsIconic(h):
+                self.root.hide()
                 return
-            if self.minimized:
-                self.minimized=False
-                self.root.showNormal()
-            box,right=placement(*window_info(h),self.width,self.collapsed)
+            frame,work,scale=window_info(h)
+            # Custom title bars can move without a system move/size event.
+            if (self.last_frame and frame!=self.last_frame and
+                    win32api.GetAsyncKeyState(c.VK_LBUTTON)&0x8000):
+                self.root.hide()
+                return
+            self.last_frame=frame
+            box,right=placement(frame,work,scale,self.width,self.collapsed)
             if self.collapsed:
                 self.handle.setText(('›' if right else '‹')+'\n微\n信\n副\n窗')
             hwnd=int(self.root.winId())
@@ -186,10 +174,13 @@ class WeChatDock(QObject):
             if (x,y,r-x,b-y)!=box or raise_panel:
                 flags=c.SWP_NOACTIVATE|c.SWP_NOOWNERZORDER
                 if not raise_panel: flags|=c.SWP_NOZORDER
+                if (r-x,b-y)==box[2:]: flags|=c.SWP_NOSIZE
                 gui.SetWindowPos(hwnd,c.HWND_TOP,*box,flags)
+            if not self.root.isVisible(): self.root.show()
         except (RuntimeError,win32api.error,OSError):
-            self.target=None
-            self.detach()
+            self.watch(None)
+            self.root.hide()
 
     def stop(self):
         self.timer.stop()
+        self.watch(None)

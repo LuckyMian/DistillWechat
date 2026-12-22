@@ -1,5 +1,7 @@
 """Manual WeChat profiles. Visible chat titles cannot identify the signed-in user."""
+import os
 import sys
+import win32event
 from PySide6.QtCore import QTimer, QCoreApplication, QEvent, QSettings
 from PySide6.QtWidgets import QWidget, QInputDialog, QMessageBox
 
@@ -60,13 +62,21 @@ def last_profile(base,settings):
         return name,known[name]
 
 
+class PanelWindow(QWidget):
+    def closeEvent(self,event):
+        super().closeEvent(event)
+        # Hidden tool windows don't trigger Qt's lastWindowClosed signal.
+        if event.isAccepted():
+            QCoreApplication.quit()
+
+
 def run_profiles(qt, base, desk_factory):
     settings=QSettings(str(base/'DistillWechatAccounts'/'startup.ini'),QSettings.IniFormat)
     selected = last_profile(base,settings) or choose(base)
     while selected:
         name, home = selected
         selected = None
-        root = QWidget()
+        root = PanelWindow()
         desk = desk_factory(root, home)
         settings.setValue('lastProfile',name)
         settings.sync()
@@ -100,11 +110,18 @@ def run_profiles(qt, base, desk_factory):
         from wechat_dock import WeChatDock
         dock=WeChatDock(desk)
         dock.show()
+        # run.bat can restart us even when WeChat is hidden.
+        restart=win32event.CreateEvent(None,False,False,f'DistillWechatRestart-{os.getpid()}')
+        def check_restart():
+            if not qt.activeModalWidget() and win32event.WaitForSingleObject(restart,0)==0:
+                root.close()
+        dock.timer.timeout.connect(check_restart)
         startup.start(600)
         try:
             qt.exec()
         finally:
             dock.stop()
+            restart.Close()
             desk.generation += 1
             if desk.lease: desk.lease.close()
             if desk.capture: desk.capture.close()

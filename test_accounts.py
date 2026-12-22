@@ -26,6 +26,7 @@ class AccountTests(unittest.TestCase):
                 patch.object(dock,'same',return_value=True) as same, \
                 patch.object(dock.gui,'IsWindowVisible',return_value=True), \
                 patch.object(dock.gui,'IsIconic',return_value=False) as iconic, \
+                patch.object(dock.win32api,'GetAsyncKeyState',return_value=0) as mouse, \
                 patch.object(dock,'window_info',return_value=((100,100,900,800),(0,0,2560,1400),1)) as info, \
                 patch.object(dock.gui,'SetWindowPos') as move:
             root=QWidget()
@@ -33,10 +34,21 @@ class AccountTests(unittest.TestCase):
             panel=dock.WeChatDock(d)
             try:
                 panel.show()
-                self.assertTrue(panel.attached)
+                self.assertEqual(root.windowType(),dock.Qt.Tool)
+                self.assertTrue(root.isVisible())
+                with patch.object(dock.QTimer,'singleShot',side_effect=lambda ms,obj,fn:fn()):
+                    panel.move_event(None,dock.MOVE_START,11,0,0,0,0)
+                    self.assertFalse(root.isVisible())
+                    panel.move_event(None,dock.MOVE_END,11,0,0,0,0)
+                self.assertTrue(root.isVisible())
                 self.assertEqual(move.call_args.args[2:6],(904,100,1280,700))
                 info.return_value=((200,80,1000,850),(0,0,2560,1400),1)
+                mouse.return_value=0x8000
                 panel.sync()
+                self.assertFalse(root.isVisible())
+                mouse.return_value=0
+                panel.sync()
+                self.assertTrue(root.isVisible())
                 self.assertEqual(move.call_args.args[2:6],(1004,80,1280,770))
                 panel.fold_button.click()
                 self.assertTrue(panel.handle.isVisible())
@@ -47,19 +59,17 @@ class AccountTests(unittest.TestCase):
                 self.assertTrue(panel.area.isVisible())
                 iconic.return_value=True
                 panel.sync()
-                self.assertTrue(root.isMinimized())
+                self.assertFalse(root.isVisible())
                 iconic.return_value=False
                 panel.sync()
-                self.assertFalse(root.isMinimized())
-                panel.toggle.click()
-                self.assertFalse(panel.attached)
-                self.assertEqual(d.store.pref('dock_wechat'),'0')
-                panel.toggle.click()
-                self.assertTrue(panel.attached)
+                self.assertTrue(root.isVisible())
                 same.return_value=False
                 panel.sync()
-                self.assertFalse(panel.attached)
-                self.assertTrue(panel.area.isVisible())
+                self.assertFalse(root.isVisible())
+                same.return_value=True
+                panel.next_find=0
+                panel.sync()
+                self.assertTrue(root.isVisible())
             finally:
                 panel.stop()
                 root.close()
