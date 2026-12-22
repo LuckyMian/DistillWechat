@@ -110,8 +110,9 @@ class Desk:
         QMessageBox.critical(self.root,'未完成',str(e)[:300])
 
     def matches_filters(self,c):
-        return ((not self.cat_filter.currentIndex() or matches_category(c['cat'],self.cat_filter.currentText()))
-                and (not self.domain_filter.currentIndex() or c['domain']==self.domain_filter.currentText()))
+        cats, domains = self.cat_filter.selected, self.domain_filter.selected
+        return ((not cats or any(matches_category(c['cat'],cat) for cat in cats))
+                and (not domains or c['domain'] in domains))
 
     def refresh(self):
         blocker=QSignalBlocker(self.list)

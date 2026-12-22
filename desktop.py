@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt, QRect
 from PySide6.QtGui import QColor, QPainter, QPen, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
-    QCheckBox, QComboBox, QLineEdit, QPlainTextEdit, QTabWidget, QDialog,
+    QCheckBox, QComboBox, QLineEdit, QPlainTextEdit, QTabWidget, QDialog, QMenu, QWidgetAction,
     QTreeWidget, QTreeWidgetItem, QHeaderView, QSizePolicy, QSplitter,
     QScrollArea, QFrame, QMessageBox, QFileDialog, QStyledItemDelegate, QStyle,
 )
@@ -94,6 +94,59 @@ def combo(layout, values, value, callback=None):
         widget.activated.connect(callback)
     layout.addWidget(widget)
     return widget
+
+
+class FilterOption(QCheckBox):
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+
+class CheckFilter(QPushButton):
+    def __init__(self, layout, title, options, refresh):
+        super().__init__()
+        self.title = title
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setStyleSheet('QPushButton {text-align:left; padding-right:22px}')
+        menu = QMenu(self)
+        menu.setStyleSheet('QMenu {background:#192230; border:1px solid #394658; padding:4px}'
+                            'QCheckBox {padding:7px 12px; spacing:9px}'
+                            'QCheckBox:hover {background:#28394a}')
+        self.setMenu(menu)
+        menu.aboutToShow.connect(lambda: menu.setMinimumWidth(self.width()))
+        self.boxes = {}
+        for name in (title,*options):
+            action = QWidgetAction(menu)
+            box = FilterOption(name)
+            action.setDefaultWidget(box)
+            menu.addAction(action)
+            self.boxes[name] = box
+            box.clicked.connect(lambda _, key=name: self._clicked(key,refresh))
+        self.setCurrentIndex(0)
+        layout.addWidget(self,1)
+
+    def _clicked(self, name, refresh):
+        self._select([key for key,box in self.boxes.items()
+                      if name!=self.title and key!=self.title and box.isChecked()])
+        refresh()
+
+    def _select(self, values):
+        self.selected = tuple(values)
+        for key,box in self.boxes.items():
+            box.setChecked(key in values or (not values and key==self.title))
+        self.setText(self.currentText())
+        self.setToolTip('、'.join(values) or self.title)
+
+    def currentText(self):
+        if len(self.selected)>1:
+            return f'{self.title[2:]}已选 {len(self.selected)} 项'
+        return self.selected[0] if self.selected else self.title
+
+    def setCurrentText(self, name):
+        if name in self.boxes:
+            self._select([] if name==self.title else [name])
+
+    def setCurrentIndex(self, index):
+        self.setCurrentText(tuple(self.boxes)[index])
 
 
 def dialog(parent, title):
@@ -292,8 +345,8 @@ def build_ui(d):
     d.search.setClearButtonEnabled(True)
     side.addWidget(d.search)
     filters = panel(side,True)
-    d.cat_filter = combo(filters,['全部分类',*FILTERS],'全部分类',lambda _:d.refresh())
-    d.domain_filter = combo(filters,['全部归属',*DOMAINS],'全部归属',lambda _:d.refresh())
+    d.cat_filter = CheckFilter(filters,'全部分类',FILTERS,d.refresh)
+    d.domain_filter = CheckFilter(filters,'全部归属',DOMAINS,d.refresh)
     d.list = Table(side,[('名称',160),('分类  ▾',104),('归属 ▾',70)],0)
     d.list.itemSelectionChanged.connect(d.select)
     d.list.itemClicked.connect(d.category_menu)
