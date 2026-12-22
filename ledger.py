@@ -4,6 +4,7 @@ import hashlib, re, json, sqlite3, shutil, os, uuid
 from urllib.parse import quote
 from digest_report import key_points, line, html_report
 from chat_media import marker_key
+from ocr_path import is_drive_line, repairs_path
 
 from categories import CATS, PROJECTS, NOTICE, default_domain, report_title
 DOMAINS = ('未划分','个人','公司')
@@ -153,6 +154,16 @@ class Store:
     def window_entry(self,i,t,a,line,key,tags,due,claimed):
         who=a or '待核对'
         old=self.db.execute('SELECT * FROM entries WHERE chat=? AND key=?',(i,key)).fetchone()
+        if not old and t and a and is_drive_line(line):
+            candidates=self.db.execute("""SELECT id,body FROM entries WHERE chat=? AND stamp=?
+                AND author=? AND source='窗口 OCR · 微信分组时间'""",(i,t,a))
+            for row in candidates:
+                if row['id'] in claimed: continue
+                if repairs_path(row['body'],line): return row['id'],False
+                if repairs_path(line,row['body']):
+                    self.db.execute('UPDATE entries SET body=?,key=?,tags=?,due=? WHERE id=?',
+                                    (line,key,tags,due,row['id']))
+                    return row['id'],True
         if not old:
             matches=self.db.execute("""SELECT * FROM entries WHERE chat=? AND
                 ((source LIKE '窗口 OCR%' AND body=? AND author=? AND (?='' OR source LIKE '%采集时间%'))

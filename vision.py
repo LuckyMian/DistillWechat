@@ -1,6 +1,7 @@
 import ctypes, re, time, multiprocessing as mp
 import threading
 from functools import lru_cache
+from ocr_path import drive_text, is_drive_line, repairs_path
 
 def find(allow_minimized=False):
     import win32gui as g, win32process as wp, win32api, win32con, os
@@ -243,6 +244,20 @@ def debug_frame(frame):
     return output
 
 
+def read_path(area,box,scale,text):
+    left,top,right,bottom,_=box
+    if bottom-top>44*scale or not is_drive_line(text): return text
+    pad=max(1,round(2*scale))
+    crop=area[top+pad:bottom-pad,left+round(9*scale):right-pad]
+    if not crop.size: return text
+    results,_=engine()(crop,use_det=False,use_cls=False)
+    for candidate,score in results or []:
+        if score>=.85 and repairs_path(candidate,text):
+            path=drive_text(candidate)
+            return f'"{path}"' if text.startswith(('"','“')) else path
+    return text
+
+
 def bubble_rows(area,scale,reference=None,notices=None,media=()):
     """Combine adjacent OCR lines only when aligned within one message bubble."""
     import numpy as np
@@ -291,6 +306,7 @@ def bubble_rows(area,scale,reference=None,notices=None,media=()):
             continue
         text=''.join(t for _,t in sorted(parts))
         if box:
+            text=read_path(area,box,scale,text)
             if last_box==box:
                 who,previous=result[-1]
                 result[-1]=(who,previous+text)
@@ -312,7 +328,7 @@ def bubble_rows(area,scale,reference=None,notices=None,media=()):
             continue
         # A left-aligned name sits beside an avatar, above the indented text.
         avatar=area[max(0,int(y*scale)):int((y+18)*scale),int(15*scale):int(49*scale)]
-        if 55<=x<=68 and b-y<=21 and avatar.size and np.std(avatar)>9:
+        if 52<=x<=68 and b-y<=21 and avatar.size and np.std(avatar)>9:
             speaker=text
             last_bottom=b
             last_left=x

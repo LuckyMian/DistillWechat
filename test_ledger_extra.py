@@ -16,6 +16,17 @@ class LedgerCaptureTests(unittest.TestCase):
     def collect(self,rows):
         return self.store.ingest(self.chat,rows,'窗口 OCR')
 
+    def test_path_recapture(self):
+        stamp='2026-12-21 15:24'
+        good=('甲',r'"W:\城市_项目\地图数据"',stamp)
+        bad=('甲','"W:城市项目V地图数据”',stamp)
+        self.assertEqual(self.collect([bad]),1)
+        self.assertEqual(self.collect([good]),1)
+        self.assertEqual(self.collect([bad]),0)
+        self.assertEqual([r['body'] for r in self.store.rows(self.chat)],[good[1]])
+        self.assertEqual(self.collect([good,good]),1)
+        self.assertEqual(self.collect([('甲',r'"W:\城市项目\地图数据"',stamp)]),1)
+
     def test_group_notices(self):
         notices=['示例用户”邀请"Test"加入了群聊','“甲” 邀请 “乙” 加入了群聊',
                  '"test"与群里其他人都不是朋友关系，请注意隐私安全']

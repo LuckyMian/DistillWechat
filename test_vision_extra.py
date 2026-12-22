@@ -9,6 +9,16 @@ def token(text,x,y):
 
 
 class VisionExtra(unittest.TestCase):
+    def test_path_crop(self):
+        area=np.zeros((60,320,3),np.uint8)
+        box=(51,10,282,46,False)
+        with patch.object(vision,'engine') as engine:
+            engine.return_value.return_value=([[r'"W:\城市_项目\地图数据”',.94]],None)
+            for text in ['"W:城市项目V地图数据”',r'"W:\城市项目地图数据”']:
+                self.assertEqual(vision.read_path(area,box,1,text),r'"W:\城市_项目\地图数据"')
+            other='"W:城市项目其他数据”'
+            self.assertEqual(vision.read_path(area,box,1,other),other)
+
     def test_boundaries_direction_and_nickname(self):
         for bg,other,green in [(245,255,(105,235,150)),(17,44,(50,160,60))]:
             img=np.full((220,500,3),bg,np.uint8)
