@@ -25,6 +25,49 @@ class PeriodTests(unittest.TestCase):
                         '2026-12-21 18:00:00 甲：还是照旧\n2026-12-21 18:00:01 甲：之后')
         return i
 
+    def test_brief_names(self):
+        import brief_names
+        from unittest.mock import Mock
+        names=brief_names.parse('小王 = 王工\n小王-设计就是王明\nwxid_123 是 王明')
+        for bad in ('未填写','我=张三','甲=乙\n甲=丙','甲=乙\n乙=丙'):
+            with self.assertRaises(ValueError): brief_names.parse(bad)
+        row=dict(id=1,会话='小王-设计',分类='普通私聊',时间=self.start,
+                 发言人='wxid_123',正文='@小王-设计 联系小王和wxid_123，保留wxid_1234')
+        ask=Mock(return_value='wxid_123负责联系小王')
+        result=report.document('测试',[row],ask,lambda *_:True,brief=True,names=names)
+        self.assertIn('王明负责联系王工',result)
+        message=json.loads(ask.call_args.args[0].splitlines()[-1])
+        self.assertEqual(message['会话'],'王明')
+        self.assertEqual(message['发言人'],'王明')
+        self.assertEqual(message['正文'],'@王明 联系王工和王明，保留wxid_1234')
+        self.assertEqual(row['发言人'],'wxid_123')
+        numbers=brief_names.BriefNames({'2026':'王工'})
+        self.assertEqual(numbers.replace('@2026 核对 2026-12-21，金额 2026 元'),
+                         '@王工 核对 2026-12-21，金额 2026 元')
+        report.document('测试',[row],ask,lambda *_:True,names=names)
+        self.assertIn('小王-设计',ask.call_args.args[0])
+
+    def test_learning_window(self):
+        import brief_names
+        from desktop import application
+        from PySide6.QtWidgets import QPlainTextEdit,QPushButton,QTreeWidget
+        qt=application()
+        self.group('小明','个人','普通私聊')
+        win=brief_names.learn(None,self.s)
+        tree=win.findChild(QTreeWidget)
+        tree.itemDoubleClicked.emit(tree.topLevelItem(0),0)
+        editor=win.findChild(QPlainTextEdit)
+        self.assertIn(' = ',editor.toPlainText())
+        editor.setPlainText('小明 = 王明')
+        next(b for b in win.findChildren(QPushButton) if b.text()=='保存学习').click()
+        self.assertEqual(brief_names.load(self.s),{'小明':'王明'})
+        win=brief_names.learn(None,self.s)
+        editor=win.findChild(QPlainTextEdit)
+        self.assertEqual(editor.toPlainText(),'小明 = 王明')
+        editor.clear()
+        next(b for b in win.findChildren(QPushButton) if b.text()=='保存学习').click()
+        self.assertEqual(brief_names.load(self.s),{})
+
     def test_migration(self):
         path = self.home/'legacy'
         path.mkdir()
@@ -257,11 +300,13 @@ class PeriodTests(unittest.TestCase):
         desk.link,desk.status=Mock(),Mock()
         desk.work=lambda fn,callback:callback(fn())
         rows=report.records(self.s,self.start,self.end,'内部项目群','公司')
+        self.s.set('brief_names',json.dumps({'甲':'王明'}))
         with patch('period_ui.threading.Thread') as thread,patch('period_report.records',return_value=rows) as query:
             buttons['生成当日简报'].click()
             self.assertTrue(query.call_args.args[1].endswith('00:00:00'))
             self.assertEqual(query.call_args.args[3:],('内部项目群','公司'))
             thread.call_args.kwargs['target']()
+        self.assertIn('王明',deepseek.return_value.call_args.args[0])
         next(t for t in win.findChildren(QTimer) if t.parent() is win).timeout.emit()
         editor=win.findChild(QPlainTextEdit)
         self.assertFalse(editor.isReadOnly())

@@ -9,6 +9,7 @@ from desktop import dialog, panel, label, button, combo, save_file
 from ledger import DOMAINS
 from categories import PROJECTS, FILTERS, ALL_PROJECTS, matches
 import period_report as report
+import brief_names
 import cloud_key
 import task_boards
 import history_capture
@@ -268,6 +269,7 @@ def choose(d,changes=False):
             events.put(('progress',f'{len(data)} 条 · 第 {n}/{total} 批' if n else '正在合并摘要…'))
             return not stop.is_set()
         fixed = changes_mode()
+        names=brief_names.load(d.store) if daily else None
         if not changes:
             try:
                 token = d.boards.token or cloud_key.load(d.store.home)
@@ -281,7 +283,7 @@ def choose(d,changes=False):
         def worker():
             try:
                 if not changes:
-                    result = report.document(title,data,ask,progress,brief=daily)
+                    result = report.document(title,data,ask,progress,brief=daily,names=names)
                     if not stop.is_set(): events.put(('done',result))
                     return
                 sections = report.summarize(data,fixed,progress)
@@ -340,6 +342,7 @@ def choose(d,changes=False):
     preview = button(actions,'预览修改线索',lambda:run(True))
     execute = button(actions,'千问 4B 汇总' if changes else '发送至 DeepSeek 并生成',run,True)
     if not changes:
+        button(actions,'学习窗口',lambda:brief_names.learn(win,d.store))
         generate=button(actions,'生成当日简报',lambda:run(daily=True))
         generate.setToolTip('使用 DeepSeek 汇总所选归属和分类今天零点至今的记录，预览后可发送到微信')
         delivery=panel(layout,True)
