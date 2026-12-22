@@ -14,7 +14,6 @@ import wx_memory as mem
 class TwinTest(unittest.TestCase):
     def test_reply_context_teach_and_reuse(self):
         import json
-        import reply_lessons
         from desktop import Table
         from PySide6.QtCore import Qt,QTimer
         from PySide6.QtWidgets import QPushButton,QPlainTextEdit,QLineEdit
@@ -22,7 +21,12 @@ class TwinTest(unittest.TestCase):
         def click(text):
             next(b for b in win.findChildren(QPushButton) if b.text()==text).click()
         with patch('context_reply_ui.threading') as threads,patch('assistant_actions.deepseek') as cloud, \
-                patch('localai.ask',return_value=json.dumps(dict(names=['云天明'],reason='点名并发文件',reply='已收到'))) as ask:
+                patch('localai.ask',side_effect=[json.dumps(r) for r in [
+                    dict(reason='点名并发文件',reply='已收到文件文山配楼.docx，稍后会查看'),
+                    dict(回复='已收到文件文山配楼.docx，稍后会查看'),
+                    dict(reason='符合',example=1,reply=''),
+                    dict(reason='找到新文件',applies=True,reply='已收到'),
+                    dict(回复='已收到文件新版.pdf，稍后会查看')]]) as ask:
             threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
             win=self.d.composer.handle()
             table=win.findChild(Table)
@@ -41,16 +45,97 @@ class TwinTest(unittest.TestCase):
             self.d.composer.observe(self.i)
             self.assertIn(self.i,self.d.composer.suggestions)
             win=self.d.composer.handle()
+            timers=win.findChildren(QTimer)
+            next(t for t in timers if t.isSingleShot()).timeout.emit()
+            next(t for t in timers if not t.isSingleShot() and t.isActive()).timeout.emit()
             click('放入回复框')
             self.assertEqual(self.d.composer.edit.text(),'已收到文件新版.pdf，稍后会查看')
-            ask.assert_called_once()
+            self.assertEqual(ask.call_count,5)
+            self.assertIn('新版.pdf',ask.call_args.args[1])
             cloud.assert_not_called()
-        rows=[dict(r) for r in task_boards.history(self.s,self.i)[-2:]]
-        rules=task_boards.settings(self.s,self.i)['reply_examples']
-        rows[0]['body']='@云天明明'
-        self.assertIsNone(reply_lessons.match(rows,rules))
-        rows[0].update(body='@云天明',author='丙')
-        self.assertIsNone(reply_lessons.match(rows,rules))
+
+    def test_teaching_is_never_prefixed_to_quoted_reply(self):
+        import reply_lessons as a
+        import json
+        intro='@云天明 就是找我 这个跟着发的文件明显是发给我的 这里就回复 '
+        turns=[intro+'“收到文件xxxx，我稍后会查看文件并回复（本条消息来自AI）”']
+        rows=[dict(id=n,author='筷子',body=b) for n,b in enumerate(['文山配楼.docx10.8M微信电脑版','@云天明'])]
+        with patch('localai.ask',return_value=json.dumps({'1':'文山配楼.docx'})) as ask:
+            reply=a.draft(rows,turns)
+            self.assertEqual(reply,'收到文件文山配楼.docx，我稍后会查看文件并回复（本条消息来自AI）')
+            self.assertNotIn('就是找我',ask.call_args.args[1])
+            self.assertEqual(a.clean_reply(intro+reply,turns),'')
+        with patch('localai.ask',return_value=json.dumps({'1':'上次文件.docx'})):
+            self.assertEqual(a.draft(rows,turns),'')
+        self.assertEqual(a.draft(rows,['对方着急时就回「我确认后告诉你」']),'我确认后告诉你')
+        self.assertEqual(a.quoted(['不要回复“可以”']),'')
+        self.assertEqual(a.quoted(['不要回复“可以”，改成“我看看”']),'我看看')
+
+    def test_semantic_reply_learning(self):
+        import reply_lessons as lessons
+        import json
+        def rows(*messages):
+            return [dict(id=n,author='对方',body=m) for n,m in enumerate(messages)]
+        answers=[
+            dict(reason='缺少细节',条件='评价含糊',策略='先追问',reply='哪里不合适？'),
+            dict(回复='哪里不合适？'),
+            dict(example=1,reason='缺少具体意见',reply=''),
+            dict(applies=True,reason='对方没有明确问题',reply='是构图还是材质？'),
+            dict(回复='是构图还是材质？'),
+            dict(example=0,reason='问题已经明确',reply='不应显示'),
+            dict(example=1,reason='可能相似',reply=''),
+            dict(applies=False,reason='已经解决',reply='不应显示')]
+        with patch('localai.ask',side_effect=[json.dumps(r) for r in answers]) as ask:
+            rule=lessons.learn(rows('效果不太行'),['问哪里不好','只问构图还是材质'])
+            current=rows('这个渲染有点怪','你能优化下吗')
+            result=lessons.infer(current,[rule],public=True)
+            self.assertEqual(result['reply'],'是构图还是材质？')
+            self.assertIs(result['source'],rule)
+            self.assertIn('只问构图还是材质',ask.call_args.args[1])
+            self.assertFalse(lessons.infer(rows('构图太挤了'),[rule])['reply'])
+            self.assertFalse(lessons.infer(rows('算了','改好了'),[rule])['reply'])
+        with patch('localai.ask',return_value=json.dumps(dict(reason='只需要知道',reply=''))):
+            silent=lessons.learn(rows('仅供参考'),['无需回复'])
+            self.assertEqual(silent['reply'],'')
+
+    def test_portable_library(self):
+        import reply_library as lib
+        import reply_lessons as lessons
+        import json
+        from pathlib import Path
+        root=Path(self.s.home)
+        item=dict(context='下午方便开会吗',intent='安排讨论时间',strategy='先确认时间段',
+                  avoid='已经安排好时',source='Daily',ref='10')
+        example=dict(sample=[['甲','我的私有消息']],turns=['等通知'],reason='仅供参考',reply='',ids=[12])
+        with patch('reply_library.folder',return_value=root/'a'):
+            self.assertEqual(lib.merge_public([item]),1)
+            self.assertEqual(lib.merge_public([item]),0)
+            lib.export_file(root/'public.json')
+            lib.export_file(root/'private.json',[example],'测试小组')
+            self.assertNotIn('我的私有消息',(root/'public.json').read_text(encoding='utf8'))
+            self.assertFalse(lib.eligible(dict(item,strategy='分享自己的个人经历')))
+        with patch('reply_library.folder',return_value=root/'b'):
+            lib.merge_public(lib.read_file(root/'public.json')['items'])
+            saved=[]
+            private=lib.read_file(root/'private.json')['items']
+            self.assertEqual(lib.merge_personal(saved,private),1)
+            self.assertEqual(lib.merge_personal(saved,private),0)
+            self.assertEqual(saved[0]['ids'],[])
+            self.assertEqual(saved[0]['turns'],example['turns'])
+            with patch('localai.ask',return_value=json.dumps(dict(example=1,reason='约时间',reply='下午几点？'))):
+                result=lessons.infer([dict(body='下午方便开会吗',author='甲')],[],public=True)
+                self.assertEqual(result['public'],item)
+                self.assertEqual(result['reply'],'下午几点？')
+            from reply_library_ui import open_library
+            from PySide6.QtWidgets import QComboBox,QLineEdit,QListWidget,QPlainTextEdit
+            win=open_library(self.root,self.s,self.i,lambda:None)
+            win.findChild(QComboBox).setCurrentIndex(1)
+            self.assertIn('先确认时间段',win.findChild(QPlainTextEdit).toPlainText())
+            win.findChild(QLineEdit).setText('不存在')
+            self.assertEqual(win.findChild(QListWidget).count(),0)
+            win.reject()
+            (root/'bad.json').write_text('{"format":"invalid"}')
+            with self.assertRaises(ValueError): lib.read_file(root/'bad.json')
 
     def test_conversational_document_lesson(self):
         import assistant_actions as a

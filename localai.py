@@ -2,7 +2,7 @@
 from categories import PROJECTS, NOTICE
 import base64, http.client, json, re
 
-def ask(model,question,picture=None,*,schema=None):
+def ask(model,question,picture=None,*,schema=None,system=None):
     model=model.strip()
     if not model or not re.fullmatch(r'[\w./:-]{1,120}',model) or 'cloud' in model.lower():
         raise ValueError('请填写本机已安装的非云端模型名')
@@ -14,6 +14,7 @@ def ask(model,question,picture=None,*,schema=None):
         if '修改' in schema.get('properties',{}):
             body['system']+='只返回 JSON 对象。不得重复，消息序号从1开始。没有要求则跳过，保留原文的期限、颜色、数量和缺失对象。'
     if picture: body['images']=[base64.b64encode(picture).decode('ascii')]
+    if system: body['system']=system
     conn=http.client.HTTPConnection('127.0.0.1',11434,timeout=90)
     try:
         conn.request('POST','/api/generate',json.dumps(body).encode(),{'Content-Type':'application/json'})

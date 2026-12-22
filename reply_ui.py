@@ -56,7 +56,6 @@ class Composer:
         import task_boards as boards
         d=self.desk
         if not d.running or not d.twin.allowed(i): return
-        import reply_lessons
         state=boards.settings(d.store,i)
         rules=state.get('routes',[])
         examples=state.get('reply_examples',[])
@@ -65,8 +64,7 @@ class Composer:
         self.suggestions.pop(i,None)
         self.waiting.pop(i,None)
         if not rows or rows[-1]['author']=='我': return
-        batch=reply_lessons.initial(rows[-2:],set(),examples)
-        if reply_lessons.match(batch,examples):
+        if examples:
             self.suggestions[i]=(rows[-1]['id'],rows[-1]['body'],None)
             if d.current==i: self.select(d.store.chat(i))
             return
