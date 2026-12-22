@@ -21,6 +21,17 @@ class CaptureExtra(unittest.TestCase):
         self.assertEqual([c.args[-1] for c in driver.send.call_args_list],[120,120,-120])
         self.assertNotEqual(driver.send.call_args_list[0].args[1],driver.send.call_args_list[1].args[1])
 
+    def test_browse_only_moves_up_in_verified_chat(self):
+        driver=Mock()
+        driver.grab.side_effect=[self.img[:200],self.img[300:500],self.img[240:440]]
+        with patch.object(hc,'visible',return_value=self.layout), patch.object(
+                hc.vision,'bubble_rows',return_value=[]):
+            with self.assertRaises(RuntimeError): hc.collect('其他',driver,1,browse=True)
+            driver.send.assert_not_called()
+            _,count,_=hc.collect('项目',driver,1,browse=True)
+        self.assertEqual(count,2)
+        self.assertEqual([c.args[-1] for c in driver.send.call_args_list],[120])
+
     def test_backfill_waits_for_switch_and_rechecks_title(self):
         driver=Mock()
         driver.grab.return_value=self.img[:200]

@@ -322,8 +322,8 @@ def build_ui(d):
     d.view_wx.setEnabled(False)
     d.unlock = button(bar,'解锁微信',d.toggle_control)
     d.unlock.setEnabled(False)
-    d.unlock.setToolTip('解锁后仅采集可见消息。手动点击恢复接管，才会再次切换会话和滚动。')
-    d.toggle = button(bar,'开始监控',d.switch,True)
+    d.unlock.setToolTip('解锁后可双向联动。恢复接管将锁定微信并自动切换会话。')
+    d.toggle = button(bar,'开始监控',lambda:d.switch(linked=True),True)
 
     split = d.split = QSplitter()
     split.setChildrenCollapsible(False)
@@ -398,6 +398,7 @@ def build_ui(d):
     label(log,'Ctrl / Shift 多选后点「替我处理」教千问  ·  分组为微信时间线索，采为采集时间  ·  双击核对原文')
     d.entries = Table(log,[('状态',66),('时间',166),('发言人',90),('分类',94),('时间线索',100),('内容',220)])
     d.entries.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
+    d.entries.setToolTip('联动时滚到顶部继续上翻，可读取微信当前聊天的更早消息')
     d.entries.itemDoubleClicked.connect(d.view)
     actions = panel(tasks,True)
     button(actions,'完成所选',d.done,True)

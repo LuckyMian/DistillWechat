@@ -10,6 +10,75 @@ from ledger import Store
 
 
 class GroupTests(unittest.TestCase):
+    def test_link_opens_only_stable_unique_row(self):
+        import session_link as link
+        from contextlib import nullcontext
+        root=Mock(NativeWindowHandle=11)
+        bounds,rect=Mock(),Mock(top=100)
+        before=(bounds,[('目标',rect)],'原聊天')
+        after=(bounds,[('目标',rect)],'目标')
+        with patch.object(link.vision,'find',return_value=(11,12)),patch.object(
+                link.wx_access,'controls',return_value=nullcontext(root)),patch.object(
+                link,'post') as send,patch.object(link.time,'sleep'),patch.object(link,'snapshot') as snap:
+            snap.side_effect=[before,before,after]
+            self.assertEqual(link.read_live('目标',0,lambda:True),(['目标'],'目标'))
+            self.assertEqual(send.call_count,1)
+            self.assertEqual(send.call_args.args[2:4],(rect,0))
+            send.reset_mock()
+            snap.side_effect=[(bounds,before[1]*2,'原聊天'),before,(bounds,[('目标',Mock(top=120))],'原聊天')]
+            for _ in range(2):
+                with self.assertRaises(RuntimeError): link.read_live('目标',0,lambda:True)
+            send.assert_not_called()
+
+    def test_linked_list_and_history(self):
+        from app import Desk,QWidget,application
+        from PySide6.QtCore import QEvent,Qt,QPoint
+        from PySide6.QtGui import QWheelEvent
+        qt=application()
+        root=QWidget()
+        d=Desk(root,self.s.home/'linked')
+        d.link.timer.stop()
+        try:
+            d.running=True
+            names=[f'会话{n:02}' for n in reversed(range(35))]
+            d.link.apply(names[:12],names[2])
+            self.assertEqual(d.title.text(),names[2])
+            self.assertEqual(d.list.topLevelItem(0).text(0),names[0])
+            self.assertFalse(d.link.key)
+            d.link.apply(names[4:16],'')
+            self.assertEqual(d.link.order,names[:16])
+            self.assertEqual(d.title.text(),names[2])
+            d.link.apply(names[:12],names[3])
+            i=d.current
+            d.unread={i}
+            d.refresh(preserve=True)
+            self.assertFalse(d.list.rows[str(i)].icon(0).isNull())
+            d.store.ingest(i,[('甲',f'历史记录{n}') for n in range(60)],'窗口 OCR')
+            d.details()
+            d.entries.doItemsLayout()
+            bar=d.entries.verticalScrollBar()
+            bar.setValue(5)
+            d.entries.topLevelItem(30).setSelected(True)
+            d.details()
+            self.assertEqual(bar.value(),5)
+            bar.setValue(0)
+            def wheel(table):
+                event=QWheelEvent(QPoint(),QPoint(),QPoint(),QPoint(0,120),Qt.NoButton,
+                                  Qt.NoModifier,Qt.ScrollUpdate,False)
+                qt.sendEvent(table.viewport(),event)
+            wheel(d.entries)
+            self.assertEqual(d.link.older,i)
+            wheel(d.list)
+            self.assertEqual(d.link.delta,120)
+            d.list.itemClicked.emit(d.list.topLevelItem(0),0)
+            self.assertEqual(d.link.key,names[0])
+            self.assertFalse(d.link.delta)
+        finally:
+            d.running=False
+            d.store.db.close()
+            root.close()
+            root.deleteLater()
+
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

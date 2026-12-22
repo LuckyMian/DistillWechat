@@ -5,8 +5,8 @@ if __name__=='__main__':
 import sys, os, json, time, queue, threading, traceback, tempfile
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QSignalBlocker
-from PySide6.QtGui import QCursor, QIcon, QPixmap
-from PySide6.QtWidgets import (QWidget, QMenu, QLineEdit, QPlainTextEdit,
+from PySide6.QtGui import QCursor, QIcon, QPixmap, QPainter, QColor
+from PySide6.QtWidgets import (QWidget, QMenu, QLineEdit, QPlainTextEdit, QAbstractItemView,
                                QInputDialog, QFileDialog, QMessageBox)
 from desktop import (application, build_ui, confirm, save_file, button, combo,
                      dialog, label, panel, Regions)
@@ -43,6 +43,18 @@ class Desk:
         self.retry_images={}
         self.large_images={}
         build_ui(self)
+        from session_link import Link
+        self.link=Link(self)
+        self.entry_chat=None
+        dot=QPixmap(16,16)
+        dot.fill(Qt.transparent)
+        painter=QPainter(dot)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor('#ff474f'))
+        painter.drawEllipse(3,3,10,10)
+        painter.end()
+        self.unread_icon=QIcon(dot)
         from reply_ui import Composer
         self.composer=Composer(self)
         from board_ui import Boards
@@ -51,7 +63,7 @@ class Desk:
         self.twin=Twin(self)
         self.thumbnails={}
         self.refresh()
-        self.status('开始监控将锁定微信主窗口并自动切换新消息，可能标为已读。暂停监控可解锁。')
+        self.status('监控时可双向联动会话。选择聊天可能标为已读。')
         QTimer.singleShot(100,root,self.pump)
         QTimer.singleShot(500,root,self.tick)
 
@@ -63,9 +75,9 @@ class Desk:
 
     def guide(self):
         QMessageBox.information(self.root,'DistillWechat · 使用说明',
-            '① 启动时恢复上次档案和布局，自动接管微信。请确认登录账号一致。折叠和不监控的会话会跳过。\n\n'
+            '① 启动时恢复上次档案和布局，自动联动微信。请确认登录账号一致。折叠和不监控的会话会跳过。\n\n'
             '② 粘贴文字或导入 TXT。支持“2026-12-20 15:20 小林：明天开会”。双击记录可修正。\n\n'
-            '③ 开始监控后自动匹配当前标题和消息区，微信主窗口会被锁定并调整尺寸，自动切换可能标为已读。「解锁微信」可自行操作并继续采集可见消息，点「恢复接管」重新开启自动切换。\n\n'
+            '③ 自动识别时，两侧会话列表可同步滚动和选择，切换可能标为已读。记录到顶继续上滚可读取更早消息。「恢复接管」会锁定微信并开启自动切换，「解锁微信」返回双向联动。\n\n'
             '④ 项目群在接管监控或补采时会尝试打开图片，保存核验过的查看器大图。失败时保留快照，可再次补采。双击图片可查看尺寸并另存。\n\n'
             '⑤ 整理文档为自动生成的 Markdown，手工编辑前请另存。打印预览在浏览器打开，可打印成 PDF。\n\n'
             '⑥ 本地 AI 需另配 Ollama 模型。离线要点和 OCR 无需该服务。退出软件会停止监控。')
@@ -148,19 +160,23 @@ class Desk:
         return ((not cats or any(matches_category(c['cat'],cat) for cat in cats))
                 and (not domains or c['domain'] in domains))
 
-    def refresh(self, *, preserve=False):
+    def refresh(self, *, preserve=False,list_only=False):
         bar=self.list.verticalScrollBar()
         position=bar.value()
         previous=self.list.rows.get(str(self.current))
         index=self.list.indexOfTopLevelItem(previous) if previous else 0
         blocker=QSignalBlocker(self.list)
         self.list.clear()
-        for c in self.store.db.execute('SELECT * FROM chats ORDER BY name'):
+        rank={key:n for n,key in enumerate(self.link.order)}
+        chats=self.store.db.execute('SELECT * FROM chats ORDER BY name')
+        for c in sorted(chats,key=lambda c:rank.get(vision.normalize(c['name']),len(rank))):
             if self.matches_filters(c) and self.search.text().lower() in (c['name']+c['cat']+c['domain']).lower():
-                mark='● ' if c['id'] in self.unread and c['cat']!=CATS[-1] else ''
-                self.list.append((mark+c['name'],c['cat'],c['domain']),str(c['id']))
+                item=self.list.append((c['name'],c['cat'],c['domain']),str(c['id']))
+                if c['id'] in self.unread and c['cat']!=CATS[-1]:
+                    item.setIcon(0,self.unread_icon)
         ids=list(self.list.rows)
         if str(self.current) not in ids:
+            list_only=False
             nearest=min(index,len(ids)-1) if preserve else 0
             self.current=int(ids[nearest]) if ids else None
         if self.current:
@@ -168,7 +184,7 @@ class Desk:
         if preserve:
             self.list.doItemsLayout()
             bar.setValue(position)
-        self.details()
+        if not list_only: self.details()
 
     def select(self):
         key=self.list.selected_id()
@@ -198,7 +214,10 @@ class Desk:
         self.title.setToolTip(self.title.text())
         selected=[item.data(0,Qt.UserRole) for item in self.entries.selectedItems()]
         scroll=self.entries.verticalScrollBar()
-        view=scroll.value() if scroll.value()<scroll.maximum() else None
+        same=self.entry_chat==self.current
+        self.entry_chat=self.current
+        first=self.entries.itemAt(1,1)
+        anchor=first.data(0,Qt.UserRole) if same and first and scroll.value()<scroll.maximum() else None
         for t in [self.entries,self.tasks,self.assets]: t.clear()
         self.bound.setText('自动识别已启用 · 无需框选' if self.discover.isChecked() else
                           ('已手动绑定' if c and c['config'] else '手动模式 · 未绑定'))
@@ -212,11 +231,10 @@ class Desk:
                     self.entries.append(('完成' if r['done'] else state,stamp,r['author'],r['tags'],r['due'],r['body']),str(r['id']))
             remaining=[key for key in selected if key in self.entries.rows]
             if remaining:
-                self.entries.reveal(remaining[0])
+                self.entries.setCurrentItem(self.entries.rows[remaining[0]])
                 for key in remaining[1:]: self.entries.rows[key].setSelected(True)
-            elif view is not None:
-                self.entries.doItemsLayout()
-                scroll.setValue(view)
+            if anchor in self.entries.rows:
+                self.entries.scrollToItem(self.entries.rows[anchor],QAbstractItemView.PositionAtTop)
             else:
                 self.entries.scrollToBottom()
             files=self.store.files(self.current)
@@ -469,6 +487,7 @@ class Desk:
 
     def discovery_setting(self):
         self.generation+=1
+        self.link.reset()
         self.store.set('auto_list',str(int(self.discover.isChecked())))
         self.details()
 
@@ -584,10 +603,11 @@ class Desk:
         self.unlock.setText('恢复接管' if self.running and not self.lease else '解锁微信')
         self.toggle.setText('暂停监控' if self.running else '开始监控')
         self.state.setText('●  已暂停' if not self.running else
-                           '●  微信只读 · 监控中' if self.lease else '●  已解锁 · 可见消息监控')
+                           '●  微信只读 · 监控中' if self.lease else '●  微信联动 · 监控中')
 
     def toggle_control(self):
         if not self.running: return
+        self.link.reset()
         self.generation+=1
         self.requested=None
         self.incoming=autochat.NewMessages()
@@ -597,20 +617,20 @@ class Desk:
             lease,self.lease=self.lease,None
             try: lease.close()
             finally: self.control_state()
-            self.status('微信已解锁，可自行操作。继续采集可见消息，已停止自动切换和滚动。')
+            self.status('微信已解锁，双向联动已恢复，已停止自动切换。')
         else:
             self.lease=self.lease_factory()
             self.control_state()
             self.status('已恢复接管，自动切换会话可能标为已读')
         self.next=0
 
-    def switch(self):
+    def switch(self,*,linked=False):
         if not self.running and not self.discover.isChecked() and not self.store.db.execute("SELECT 1 FROM chats WHERE cat!='不监控' AND (config!='' OR folder!='')").fetchone():
             self.tabs.setCurrentIndex(3)
             raise ValueError('请先绑定窗口区域或项目专用目录')
         self.generation+=1
         if not self.running:
-            self.lease=self.lease_factory()
+            self.lease=None if linked and self.discover.isChecked() else self.lease_factory()
             self.boards.begin()
             self.last_monitor_status=None
             self.incoming=autochat.NewMessages()
@@ -620,6 +640,7 @@ class Desk:
             self.running=True
         else:
             self.running=False
+            self.link.reset()
             lease,self.lease=self.lease,None
             if lease: lease.close()
             session,self.capture=self.capture,None
@@ -673,13 +694,13 @@ class Desk:
         driver.missed_images=0
         return driver
 
-    def backfill(self,i,automatic,newest=False):
-        if self.running and not self.lease: return
+    def backfill(self,i,automatic,newest=False,*,browse=False):
+        if self.running and not self.lease and not browse: return
         chat=self.store.chat(i)
         if not chat or chat['cat']==CATS[-1]: return
         name=chat['name']
         gen=self.generation
-        steps=max(0,min(24,int(self.depth.currentText())))
+        steps=2 if browse else max(0,min(24,int(self.depth.currentText())))
         session=self.capture
         lease=self.lease
         media={} if self.pics.isChecked() else None
@@ -692,11 +713,11 @@ class Desk:
             if automatic and not lease: raise RuntimeError('未接管微信，跳过自动补采')
             stream=session or vision.PersistentCapture()
             try:
-                driver=history.Driver(lambda:self.generation==gen,automatic)
+                driver=history.Driver(lambda:self.generation==gen and (not browse or self.current==i),automatic)
                 driver.lease=lease
                 driver.capture=stream
-                if known is not None: self.image_driver(driver,known)
-                data=history.collect(name,driver,steps,update,newest,media)
+                if known is not None and not browse: self.image_driver(driver,known)
+                data=history.collect(name,driver,steps,update,newest,media,browse=browse)
                 clips,failed=self.review_clips(list((media or {}).values()),model,gen)
                 return (*data,clips,failed,getattr(driver,'is_group',None))
             finally:
@@ -714,7 +735,7 @@ class Desk:
             if failed: state+=' · 视觉筛选失败，已跳过未审核图片'
             self.status(f'历史补采 · {pages} 帧 · 新增或更新 {count} 条 · 图片 {saved} 个 · {state}')
             self.next=time.monotonic()+2
-        self.status('正在切换并读取新消息' if newest else f'正在补采「{name}」历史消息')
+        self.status('正在读取更早消息…' if browse else '正在切换并读取新消息' if newest else f'正在补采「{name}」历史消息')
         self.work(run,finish,quiet=True)
 
     def tick(self):
@@ -821,6 +842,9 @@ class Desk:
             index={vision.normalize(r['name']):r['id'] for r in self.store.db.execute("SELECT id,name FROM chats WHERE cat!='不监控'")}
             marked={i or index.get(vision.normalize(name)) for i,name in unread}
             marked.discard(None)
+            if not lease:
+                visible={index.get(vision.normalize(n)) for n in names}
+                marked.update(self.unread-visible)
             if added or marked!=self.unread:
                 self.unread=marked
                 self.refresh(preserve=True)

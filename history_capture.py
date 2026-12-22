@@ -176,7 +176,7 @@ def locate_session(driver,key,frame,layout,progress):
     raise RuntimeError('普通列表翻页后仍未找到目标，请核对会话全名并确认聊天未折叠')
 
 
-def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
+def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None,*,browse=False):
     """Check the full title on every page before reading any message text."""
     import numpy as np
     import wx_access
@@ -198,7 +198,11 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
     frame=driver.grab()
     if not key or key.endswith('…') or key in SYSTEM or autochat.folded(key):
         raise RuntimeError('会话名称不完整或属于系统入口')
-    if live and not getattr(driver,'automatic',True) and not newest:
+    if browse:
+        layout=checked(frame)
+        if layout[1]!=key or not layout[2]:
+            raise RuntimeError('请先在微信中选中该聊天并保持会话可见')
+    elif live and not getattr(driver,'automatic',True) and not newest:
         layout=visible(frame,capture=True)
         frame,layout=locate_session(driver,key,frame,layout,progress)
     else:
@@ -324,7 +328,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
             else:
                 progress(f'相邻画面重叠 {ratio:.0%}')
                 ticks=2 if (1-ratio)/ticks<.27 and corrections<2 else 1
-        if layout[1]==key and layout[2]==box:
+        if not browse and layout[1]==key and layout[2]==box:
             progress('正在尝试返回原阅读位置…')
             for _ in range(offset):
                 driver.send(frame,((x+r)//2,(y+b)//2),-120)

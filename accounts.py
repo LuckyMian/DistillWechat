@@ -78,9 +78,9 @@ def run_profiles(qt, base, desk_factory):
         startup.setSingleShot(True)
         def start():
             if desk.running or desk.busy: return
-            try: desk.switch()
+            try: desk.switch(linked=True)
             except Exception as exc:
-                desk.status('自动接管未启动，请检查微信后点击开始监控 · '+str(exc))
+                desk.status('监控未启动，请检查微信后点击开始监控 · '+str(exc))
         startup.timeout.connect(start)
 
         def switch():
