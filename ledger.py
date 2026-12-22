@@ -95,9 +95,10 @@ class Store:
         CREATE TRIGGER IF NOT EXISTS drop_personal AFTER DELETE ON entries
             BEGIN DELETE FROM personal WHERE entry=OLD.id; END;
         CREATE INDEX IF NOT EXISTS image_window ON entries(chat,stamp) WHERE body LIKE '[图片] %';
-        CREATE TEMP VIEW visible_entries AS SELECT e.* FROM entries e
-            WHERE e.source='人工核对' OR (NOT is_group_notice(e.body) AND NOT (
-                e.done=0 AND e.source LIKE '%采集时间%' AND
+        CREATE INDEX IF NOT EXISTS capture_body ON entries(chat,body);
+        CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,v TEXT);
+        CREATE TEMP VIEW duplicate_images AS SELECT e.chat,e.id FROM entries e
+            WHERE e.done=0 AND e.source LIKE '%采集时间%' AND
                 ((e.source LIKE '列表摘要%' AND e.body LIKE '%[图片]') OR
                  (e.source LIKE '窗口 OCR%' AND e.body LIKE '[图片] %'))
                 AND NOT EXISTS(SELECT 1 FROM personal WHERE entry=e.id)
@@ -109,11 +110,38 @@ class Store:
                           AND p.body=e.body)
                       OR (e.source LIKE '列表摘要%' AND p.source LIKE '窗口 OCR%'
                           AND e.body IN ('[图片]',p.author||'：[图片]',p.author||':[图片]')))
-                )));
+                );
+        -- Match observations within one chat. An occurrence suffix distinguishes
+        -- identical bubbles actually seen together in one capture.
+        CREATE TEMP VIEW duplicate_text AS
+        SELECT e.chat,e.id FROM entries e
+        WHERE e.done=0 AND NOT EXISTS(SELECT 1 FROM personal WHERE entry=e.id)
+          AND (e.source LIKE '窗口 OCR%' OR e.source LIKE '列表摘要%')
+          AND NOT is_group_notice(e.body)
+          AND EXISTS (
+            SELECT 1 FROM entries p WHERE p.chat=e.chat AND p.body=e.body
+              AND p.id<>e.id AND p.source LIKE '窗口 OCR%'
+              AND (e.author=p.author OR (e.author='待核对' AND p.author NOT IN ('待核对','我')))
+              AND (e.source LIKE '列表摘要%' OR
+                   coalesce(substr(e.key,nullif(instr(e.key,':'),0)),'')=
+                   coalesce(substr(p.key,nullif(instr(p.key,':'),0)),''))
+              AND (
+                (e.source LIKE '%采集时间%' AND p.source LIKE '%微信分组时间'
+                 AND (abs(unixepoch(e.stamp)-unixepoch(p.stamp))<=600
+                      OR (length(e.body)>=16 AND abs(unixepoch(e.stamp)-unixepoch(p.stamp))<=86400)))
+                OR (e.source LIKE '列表摘要%' AND abs(unixepoch(e.stamp)-unixepoch(p.stamp))<=600)
+                OR (e.source=p.source AND e.stamp=p.stamp AND
+                    (e.author<>p.author OR (e.author=p.author AND e.id>p.id)))
+              )
+          );
+        CREATE TEMP VIEW visible_entries AS SELECT e.* FROM entries e
+          WHERE e.source='人工核对' OR (NOT is_group_notice(e.body) AND (
+             coalesce((SELECT v FROM prefs WHERE k='dedup'),'1')='0'
+             OR (NOT EXISTS(SELECT 1 FROM duplicate_images d WHERE d.id=e.id)
+                 AND NOT EXISTS(SELECT 1 FROM duplicate_text d WHERE d.id=e.id))));
         CREATE TABLE IF NOT EXISTS large_images(chat INTEGER,marker TEXT,asset_key TEXT,
             PRIMARY KEY(chat,marker));
         CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY,chat INTEGER,stamp TEXT,path TEXT,source TEXT,key TEXT,UNIQUE(chat,key));
-        CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,v TEXT);
         """)
         if 'domain' not in {r[1] for r in self.db.execute('PRAGMA table_info(chats)')}:
             with self.db: self.db.execute("ALTER TABLE chats ADD COLUMN domain TEXT NOT NULL DEFAULT '未划分'")
@@ -124,6 +152,10 @@ class Store:
         return row[0] if row else default
     def set(self,k,v):
         with self.db: self.db.execute('INSERT OR REPLACE INTO prefs VALUES(?,?)',(k,v))
+    def duplicate_counts(self):
+        return self.db.execute('''SELECT chat,count(*) FROM (
+            SELECT * FROM duplicate_images UNION SELECT * FROM duplicate_text
+        ) GROUP BY chat''').fetchall()
     def chat(self,i):
         return self.db.execute('SELECT * FROM chats WHERE id=?',(i,)).fetchone()
     def add(self,name,cat=None):

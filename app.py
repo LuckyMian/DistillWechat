@@ -65,8 +65,23 @@ class Desk:
         self.thumbnails={}
         self.refresh()
         self.status('监控时可双向联动会话。选择聊天可能标为已读。')
+        if not self.store.pref('dedup'): self.toggle_dedup()
         QTimer.singleShot(100,root,self.pump)
         QTimer.singleShot(500,root,self.tick)
+
+    def toggle_dedup(self):
+        enabled=self.dedup.isChecked()
+        self.store.set('dedup','1' if enabled else '0')
+        counts=self.store.duplicate_counts()
+        self.details()
+        failures=0
+        for chat,_ in counts:
+            try: self.store.report(chat)
+            except OSError: failures+=1
+        action='已折叠' if enabled else '已恢复显示'
+        message=f'全局去重 · 已扫描当前账号全部本地会话，{action} {sum(n for _,n in counts)} 条重复记录，涉及 {len(counts)} 个会话。'
+        if failures: message+=f' {failures} 份整理文档更新失败。'
+        self.status(message)
 
     def check_frame(self):
         self.work(lambda:frame_stats(self.capture),self.status)
