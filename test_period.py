@@ -130,7 +130,7 @@ class PeriodTests(unittest.TestCase):
     def test_document_batches(self):
         from unittest.mock import Mock
         data=[dict(id=1,会话='甲',时间=self.start,发言人='乙',正文='长'*32000+'末尾')]
-        ask=Mock(return_value='{"文档":"## 要点"}')
+        ask=Mock(return_value='## 要点')
         result=report.document('测试',data,ask,lambda *_:True)
         self.assertIn('分段记录',result)
         self.assertIn('末尾',ask.call_args_list[-2].args[0])
@@ -138,9 +138,31 @@ class PeriodTests(unittest.TestCase):
         ask.reset_mock()
         self.assertEqual(report.document('测试',data,ask,lambda *_:False),'')
         ask.assert_not_called()
-        ask.return_value='{}'
-        with self.assertRaises(ValueError):
+        ask.return_value=''
+        with self.assertRaisesRegex(RuntimeError,'空白'):
             report.document('测试',data,ask,lambda *_:True)
+
+    @patch('http.client.HTTPSConnection')
+    def test_document_retry_and_merge_failure(self,conn):
+        import task_boards
+        response=conn.return_value.getresponse.return_value
+        response.status=200
+        def reply(reason,text):
+            return json.dumps({'choices':[{'finish_reason':reason,'message':{'content':text}}]}).encode()
+        response.read.side_effect=[reply('length','截断的内容'),reply('stop','## 第一部分'),
+                                   reply('stop','## 第二部分'),reply('content_filter','')]
+        self.group('工程')
+        data=report.records(self.s,self.start,self.end)
+        doc=report.document('测试',data,task_boards.deepseek('dummy'),lambda *_:True)
+        self.assertNotIn('截断的内容',doc)
+        self.assertIn('第一部分',doc)
+        self.assertIn('第二部分',doc)
+        self.assertIn('合并失败',doc)
+        requests=[json.loads(c.args[2]) for c in conn.return_value.request.call_args_list]
+        self.assertNotIn('response_format',requests[0])
+        self.assertGreater(requests[0]['max_tokens'],2500)
+        self.assertNotIn('还是照旧',requests[1]['messages'][1]['content'])
+        self.assertIn('还是照旧',requests[2]['messages'][1]['content'])
 
     @patch('task_boards.deepseek')
     def test_chat_document(self,deepseek):
@@ -158,17 +180,27 @@ class PeriodTests(unittest.TestCase):
         self.group('家人','个人','普通私聊')
         self.group('忽略','公司','不监控')
         desk=SimpleNamespace(root=root,store=self.s,boards=SimpleNamespace(token='test'))
-        deepseek.return_value.return_value='{"文档":"## 讨论结果"}'
+        deepseek.return_value.return_value='## 讨论结果'
         now=QDateTime.currentDateTime()
         win=period_ui.choose(desk)
-        fields=win.findChildren(QDateTimeEdit)
-        self.assertEqual(fields[0].time(),period_ui.morning(fields[1].dateTime()).time())
-        self.assertLessEqual(abs(now.secsTo(fields[1].dateTime())),2)
+        from PySide6.QtWidgets import QDateEdit,QComboBox
+        fields=win.findChildren(QDateEdit)
+        self.assertEqual(len(fields),2)
+        self.assertTrue(all(f.calendarPopup() for f in fields))
+        boxes=[b for b in win.findChildren(QComboBox) if b.accessibleName() in
+               [name+unit for name in ('开始','结束') for unit in '时分秒']]
+        self.assertEqual([b.count() for b in boxes],[24,60,60]*2)
+        def clock(n):
+            return QTime(*(b.currentIndex() for b in boxes[n:n+3]))
+        self.assertEqual(clock(0),period_ui.morning(now).time())
+        self.assertLessEqual(abs(now.secsTo(QDateTime(fields[1].date(),clock(3)))),2)
         for hour,expected in [(3,0),(9,6)]:
             now.setTime(QTime(hour,30))
             self.assertEqual(period_ui.morning(now).time(),QTime(expected,0))
         for field,value in zip(fields,(self.start,self.end)):
-            field.setDateTime(QDateTime.fromString(value,'yyyy-MM-dd HH:mm:ss'))
+            field.setDate(QDateTime.fromString(value,'yyyy-MM-dd HH:mm:ss').date())
+        for box,n in zip(boxes,[9,0,0,18,0,0]):
+            box.setCurrentIndex(n)
         deepseek.assert_not_called()
         buttons={b.text():b for b in win.findChildren(QPushButton)}
         # Drive only this dialog's worker and timer, avoiding unrelated queued desktop events.
@@ -188,6 +220,8 @@ class PeriodTests(unittest.TestCase):
         with patch('period_ui.save_file',return_value=str(path)):
             save.click()
         self.assertIn('2 个会话 · 4 条记录',path.read_text(encoding='utf-8-sig'))
+        boxes[0].setCurrentIndex(12)
+        self.assertFalse(save.isEnabled())
         buttons['今早至今'].click()
         self.assertFalse(save.isEnabled())
         win.close()

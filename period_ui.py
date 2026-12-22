@@ -3,7 +3,7 @@ import queue
 import threading
 from pathlib import Path
 from PySide6.QtCore import QDateTime, QTime, QTimer
-from PySide6.QtWidgets import QDateTimeEdit, QPlainTextEdit, QComboBox
+from PySide6.QtWidgets import QDateEdit, QDateTimeEdit, QPlainTextEdit, QComboBox
 from desktop import dialog, panel, label, button, combo, save_file
 from ledger import DOMAINS
 from categories import PROJECTS, FILTERS, ALL_PROJECTS, matches
@@ -32,30 +32,69 @@ def choose(d,changes=False):
         chat.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         row.addWidget(chat,1)
     row = panel(form,True)
-    def stamp():
-        field = QDateTimeEdit()
+    clocks = {}
+    def stamp(name):
+        if changes:
+            field = QDateTimeEdit()
+            field.setDisplayFormat('yyyy-MM-dd HH:mm:ss')
+            row.addWidget(field,1)
+        else:
+            label(row,name)
+            field = QDateEdit()
+            field.setDisplayFormat('yyyy-MM-dd')
+            field.setMinimumWidth(115)
+            row.addWidget(field,1)
+            clocks[field] = []
+            for unit,limit in zip('时分秒',(24,60,60)):
+                box = combo(row,[f'{n:02d}' for n in range(limit)],'00')
+                box.setAccessibleName(name+unit)
+                box.setMaxVisibleItems(12)
+                clocks[field].append(box)
+                label(row,unit)
         field.setCalendarPopup(True)
-        field.setDisplayFormat('yyyy-MM-dd HH:mm:ss')
-        row.addWidget(field,1)
         return field
-    start = stamp()
-    label(row,'至')
-    end = stamp()
+
+    start = stamp('开始')
+    if changes: label(row,'至')
+    else: row = panel(form,True)
+    end = stamp('结束')
+    if not changes:
+        row = panel(form,True)
+        row.addStretch()
+
+    def set_stamp(field,value):
+        if changes:
+            field.setDateTime(value)
+            return
+        field.setDate(value.date())
+        t=value.time()
+        for box,n in zip(clocks[field],(t.hour(),t.minute(),t.second())):
+            box.setCurrentIndex(n)
+
+    def value_of(field):
+        if changes: return field.dateTime()
+        return QDateTime(field.date(),QTime(*(box.currentIndex() for box in clocks[field])))
     def day(delta):
         now = QDateTime.currentDateTime()
         if not changes and delta==0:
-            start.setDateTime(morning(now))
-            end.setDateTime(now)
+            set_stamp(start,morning(now))
+            set_stamp(end,now)
             return
         t = now.addDays(delta)
         t.setTime(QTime(0,0))
-        start.setDateTime(t)
-        end.setDateTime(t.addDays(1).addSecs(-1))
+        set_stamp(start,t)
+        set_stamp(end,t.addDays(1).addSecs(-1))
     day(0)
     button(row,'今天' if changes else '今早至今',lambda:day(0))
     button(row,'昨天',lambda:day(-1))
     if not changes:
-        button(row,'更新至现在',lambda:end.setDateTime(QDateTime.currentDateTime()))
+        def noon():
+            now = QDateTime.currentDateTime()
+            t = QDateTime(now.date(),QTime(12,0))
+            set_stamp(start,t)
+            set_stamp(end,now)
+        button(row,'中午至今',noon).setEnabled(QTime.currentTime().hour()>=12)
+        button(row,'更新至现在',lambda:set_stamp(end,QDateTime.currentDateTime()))
     hint = label(form,'','sub',1)
     hint.setWordWrap(True)
     actions = panel(layout,True)
@@ -104,7 +143,7 @@ def choose(d,changes=False):
         reset()
 
     def snapshot():
-        times = [v.dateTime().toString('yyyy-MM-dd HH:mm:ss') for v in (start,end)]
+        times = [value_of(v).toString('yyyy-MM-dd HH:mm:ss') for v in (start,end)]
         if not changes:
             data = report.records(d.store,*times)
             if not data: raise ValueError('所选时段没有已采集的聊天记录。')
@@ -185,12 +224,12 @@ def choose(d,changes=False):
                 text.setPlainText(value)
             else:
                 output(value)
-                status.setText('已完成 · 请核对引用')
+                status.setText('部分完成 · 可导出已有内容' if '> **未完成**' in value else '已完成 · 请核对引用')
             break
 
     def export():
         ext = '.txt' if changes else '.md'
-        name = mode.currentText() if changes else '聊天纪要-'+start.dateTime().toString('yyyyMMdd-HHmm')
+        name = mode.currentText() if changes else '聊天纪要-'+value_of(start).toString('yyyyMMdd-HHmm')
         path = save_file(name+ext,ext,win)
         if path:
             try:
@@ -217,5 +256,7 @@ def choose(d,changes=False):
         reset()
     start.dateTimeChanged.connect(reset)
     end.dateTimeChanged.connect(reset)
+    for boxes in clocks.values():
+        for box in boxes: box.currentIndexChanged.connect(reset)
     win.open()
     return win
