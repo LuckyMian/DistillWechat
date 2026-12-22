@@ -1,6 +1,7 @@
 """Review a local time range without occupying the capture worker."""
 import queue
 import threading
+import time
 from pathlib import Path
 from PySide6.QtCore import QDateTime, QTime, QTimer, Qt
 from PySide6.QtWidgets import QDateEdit, QDateTimeEdit, QPlainTextEdit, QComboBox, QMessageBox
@@ -148,15 +149,10 @@ def choose(d,changes=False):
         def valid():
             return not stop.is_set() and gen==d.generation and lease is d.lease and session is d.capture
         if not confirm_brief(win,name,body): return
-        if not valid() or d.busy or d.composer.pending:
-            status.setText('微信忙或状态已变化，请稍后重新确认')
+        if d.brief_pending:
+            delivery_status.setText('已有简报等待发送，请勿重复操作')
             return
-        chats=[tuple(r) for r in d.store.db.execute('SELECT id,name,cat FROM chats')]
-        if not any(i==key and n==name and c!='不监控' for i,n,c in chats):
-            status.setText('目标会话已变化，请重新打开窗口')
-            return
-        if lease is None: d.link.reset()
-        def deliver():
+        def deliver(chats):
             try:
                 driver=history_capture.Driver(valid)
                 driver.lease,driver.capture,driver.operation=lease,session,'发送简报'
@@ -164,15 +160,35 @@ def choose(d,changes=False):
             except RuntimeError as exc: return str(exc)
             except Exception: return '微信操作中断，请核对草稿和发送记录'
         def finish(error):
+            d.brief_pending=False
             message=error or f'已点击发送给「{name}」，未确认送达'
             d.status(message)
             if stop.is_set(): return
             win.setEnabled(True)
             delivery_status.setText(message)
             if not error: send.setEnabled(False)
+        def start():
+            if not valid():
+                finish('窗口已关闭或监控状态已变化，简报未发送')
+                return
+            if time.monotonic()>=deadline:
+                finish('等待微信空闲超时，简报未发送，请稍后重试')
+                return
+            if d.busy or d.composer.pending:
+                QTimer.singleShot(100,d.root,start)
+                return
+            chats=[tuple(r) for r in d.store.db.execute('SELECT id,name,cat FROM chats')]
+            if not any(i==key and n==name and c!='不监控' for i,n,c in chats):
+                finish('目标会话已变化，简报未发送，请重新打开窗口')
+                return
+            if lease is None: d.link.reset()
+            delivery_status.setText('正在核对微信会话和简报内容…')
+            d.work(lambda:deliver(chats),finish)
+        deadline=time.monotonic()+30
+        d.brief_pending=True
         win.setEnabled(False)
-        delivery_status.setText('正在核对微信会话和简报内容…')
-        d.work(deliver,finish)
+        delivery_status.setText('正在等待微信空闲，随后将发送简报，请勿重复操作…')
+        start()
 
     def changes_mode():
         return changes and mode.currentText()==report.CHANGES

@@ -253,6 +253,7 @@ class PeriodTests(unittest.TestCase):
         from unittest.mock import Mock
         desk.generation,desk.lease,desk.capture,desk.busy=1,None,None,False
         desk.composer=SimpleNamespace(pending=False)
+        desk.brief_pending=False
         desk.link,desk.status=Mock(),Mock()
         desk.work=lambda fn,callback:callback(fn())
         rows=report.records(self.s,self.start,self.end,'内部项目群','公司')
@@ -270,10 +271,24 @@ class PeriodTests(unittest.TestCase):
         self.assertFalse(buttons['发送简报'].isEnabled())
         target.setCurrentText('家人')
         self.assertEqual(self.s.pref('brief_target'),str(target.currentData()))
-        with patch('period_ui.confirm_brief',side_effect=[False,True]),patch('history_capture.Driver'),patch('wx_access.send_brief') as send:
+        with patch('period_ui.confirm_brief',side_effect=[False,True,True]),patch('history_capture.Driver'),patch('wx_access.send_brief') as send:
             buttons['发送简报'].click()
             send.assert_not_called()
-            buttons['发送简报'].click()
+            desk.busy=True
+            with patch('period_ui.QTimer') as timer:
+                buttons['发送简报'].click()
+                self.assertTrue(desk.brief_pending)
+                desk.generation+=1
+                timer.singleShot.call_args.args[-1]()
+                self.assertFalse(desk.brief_pending)
+                send.assert_not_called()
+                buttons['发送简报'].click()
+                self.assertFalse(buttons['发送简报'].isEnabled())
+                send.assert_not_called()
+                desk.busy=False
+                timer.singleShot.call_args.args[-1]()
+            self.assertFalse(desk.brief_pending)
+            send.assert_called_once()
             self.assertEqual(send.call_args.args[1],target.currentData())
             self.assertEqual(send.call_args.args[-1],'已核对\n进展')
             self.assertFalse(buttons['发送简报'].isEnabled())

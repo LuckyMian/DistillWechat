@@ -26,6 +26,7 @@ class Desk:
         self.store=Store(home)
         self.current=None
         self.running=self.busy=False
+        self.brief_pending=False
         self.capture=None
         self.lease_factory=lease_factory
         self.lease=None
@@ -829,7 +830,7 @@ class Desk:
             self.switch()
             self.status('微信窗口已变化或接管失效，监控已暂停')
             return
-        if self.composer.pending: return
+        if self.composer.pending or self.brief_pending: return
         if self.pending_image and not self.busy:
             request,self.pending_image=self.pending_image,None
             self.collect_image(*request)
