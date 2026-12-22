@@ -238,6 +238,20 @@ class Table(QTreeWidget):
         self.scrollToItem(item)
 
 
+class SessionTable(Table):
+    # The visible WeChat page can be shorter than our viewport. Let its
+    # first row reach the top even before we've seen any subsequent pages.
+    linked=False
+
+    def updateGeometries(self):
+        bar=self.verticalScrollBar()
+        value=bar.value()
+        super().updateGeometries()
+        if self.linked and self.topLevelItemCount():
+            bar.setMaximum(self.sizeHintForRow(0)*self.topLevelItemCount())
+            bar.setValue(value)
+
+
 class Regions(QLabel):
     def __init__(self, img, message):
         super().__init__()
@@ -343,14 +357,21 @@ def build_ui(d):
     d.search = QLineEdit()
     d.search.setPlaceholderText('搜索会话名称或分类')
     d.search.setClearButtonEnabled(True)
-    side.addWidget(d.search)
+    search_row=panel(side,True)
+    search_row.addWidget(d.search,1)
+    d.follow=QCheckBox('微信顺序')
+    d.follow.setChecked(True)
+    d.follow.setToolTip('按微信顺序显示会话。取消勾选或搜索时可查看和筛选全部本地会话。')
+    search_row.addWidget(d.follow)
     filters = panel(side,True)
     d.cat_filter = CheckFilter(filters,'全部分类',FILTERS,d.refresh)
     d.domain_filter = CheckFilter(filters,'全部归属',DOMAINS,d.refresh)
-    d.list = Table(side,[('名称',160),('分类  ▾',104),('归属 ▾',70)],0)
+    d.list = SessionTable(side,[('名称',160),('分类  ▾',104),('归属 ▾',70)],0)
+    d.list.setVerticalScrollMode(QTreeWidget.ScrollMode.ScrollPerPixel)
     d.list.itemSelectionChanged.connect(d.select)
     d.list.itemClicked.connect(d.category_menu)
-    d.search.textChanged.connect(d.refresh)
+    d.search.textChanged.connect(lambda: d.link.view_changed())
+    d.follow.toggled.connect(lambda: d.link.view_changed())
     label(side,'新增会话默认分类与归属')
     defaults = panel(side,True)
     d.default = combo(defaults,CATS,d.store.pref('default',CATS[1]),

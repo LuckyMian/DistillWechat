@@ -4,7 +4,7 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, QEvent, QTimer, QSignalBlocker, Qt
-from PySide6.QtWidgets import QAbstractSlider, QAbstractItemView
+from PySide6.QtWidgets import QAbstractSlider
 
 import autochat
 import vision
@@ -54,12 +54,13 @@ def read_live(key,delta,valid):
     target=vision.find()
     with wx_access.controls() as root:
         if root.NativeWindowHandle!=target[0]: raise RuntimeError('微信窗口已变化')
+        if delta:
+            bounds=wx_access.find(root,'session_list').BoundingRectangle
+            post(target,bounds,bounds,delta,valid)
+            time.sleep(.025)
         bounds,rows,selected=snapshot(root)
         if not rows: raise RuntimeError('未找到可见会话')
-        if delta:
-            post(target,bounds,bounds,delta,valid)
-            time.sleep(.16)
-        elif key and key!=selected:
+        if key and key!=selected:
             if key.endswith('…') or autochat.folded(key):
                 raise RuntimeError('会话名称不完整')
             # Virtualized lists expose only the visible page. Scan overlapping
@@ -92,11 +93,13 @@ def read_live(key,delta,valid):
                     if before==[name for name,_ in rows]: break
                 if matches: break
             else: raise RuntimeError('普通列表中未找到该会话')
-        if key or delta: bounds,rows,selected=snapshot(root)
+        if key: bounds,rows,selected=snapshot(root)
         if key and selected!=key:
             if wx_access.title(root)!=key: raise RuntimeError('未确认微信选中会话')
             selected=key
-        return [name for name,_ in rows],selected
+        first=rows[0][1]
+        fraction=max(0,bounds.top-first.top)/max(1,first.bottom-first.top)
+        return [name for name,_ in rows],selected,fraction
 
 
 class Link(QObject):
@@ -111,6 +114,9 @@ class Link(QObject):
         self.serial=0
         self.key=''
         self.delta=0
+        self.fraction=0
+        self.seeking=False
+        self.fast_until=0
         self.older=None
         self.timer=QTimer(self)
         self.timer.timeout.connect(self.poll)
@@ -125,12 +131,36 @@ class Link(QObject):
     def enabled(self):
         return self.d.running and not self.d.lease and self.d.discover.isChecked()
 
+    def mirroring(self):
+        return bool(self.page and self.enabled() and self.d.follow.isChecked() and not self.d.search.text())
+
+    def view_changed(self):
+        self.serial+=1
+        self.key=''
+        self.delta=0
+        self.d.refresh()
+        if self.mirroring(): self.align(select=True)
+
+    def align(self,select=False):
+        table=self.d.list
+        if not self.mirroring() or not table.topLevelItemCount(): return
+        bar=table.verticalScrollBar()
+        with QSignalBlocker(table):
+            if select and self.active in self.order:
+                item=table.topLevelItem(self.order.index(self.active))
+                if item and vision.normalize(item.text(0))==self.active:
+                    table.setCurrentItem(item)
+                    self.d.select()
+            if not bar.isSliderDown():
+                bar.setValue(round((self.order.index(self.page[0])+self.fraction)*table.sizeHintForRow(0)))
+
     def reset(self):
         self.serial+=1
         self.order=[]
         self.page=[]
         self.active=self.key=''
         self.delta=0
+        self.fraction=0
         self.older=None
 
     def clicked(self,item,column):
@@ -146,17 +176,25 @@ class Link(QObject):
         self.older=None
 
     def wheel(self,delta):
-        self.serial+=1
-        self.delta=max(-1200,min(1200,self.delta+delta))
+        # Cancel a pending search, never invalidate the preceding wheel packet.
+        if self.seeking or self.key: self.serial+=1
+        self.delta+=delta
         self.key=''
+        self.fast_until=time.monotonic()+.4
+        if self.timer.interval()!=16: self.timer.setInterval(16)
+
+    def pixels_per_tick(self):
+        # WeChat 4 scrolls about 37 logical pixels per notch on 65px rows.
+        # Only used for immediate feedback. UIA supplies the final position.
+        return max(1,self.d.list.sizeHintForRow(0)*37/65)
 
     def scroll_action(self,action):
-        if (not self.enabled() or not self.page or self.d.search.text()
+        if (not self.mirroring()
                 or self.d.list.signalsBlocked()): return
         bar=self.d.list.verticalScrollBar()
         diff=bar.sliderPosition()-bar.value()
         if diff and (action!=QAbstractSlider.SliderMove.value or bar.isSliderDown()):
-            self.wheel(-120*diff)
+            self.wheel(round(-120*diff/self.pixels_per_tick()))
 
     def eventFilter(self,obj,event):
         if obj is self.d.list and event.type()==QEvent.KeyRelease and event.key() in (
@@ -165,8 +203,12 @@ class Link(QObject):
             if item: self.choose(item.text(0))
         if event.type()==QEvent.Wheel and self.enabled():
             delta=event.angleDelta().y()
-            if obj is self.d.list.viewport() and delta and self.page and not self.d.search.text():
+            if obj is self.d.list.viewport() and self.mirroring() and (delta or event.pixelDelta().y()):
+                if not delta: delta=round(event.pixelDelta().y()*120/self.pixels_per_tick())
+                bar=self.d.list.verticalScrollBar()
+                bar.setValue(bar.value()-round(delta*self.pixels_per_tick()/120))
                 self.wheel(delta)
+                event.accept()
                 return True
             if (obj is self.d.entries.viewport() and delta>0 and self.d.current
                     and not self.d.entries.verticalScrollBar().value() and not self.d.query.text()):
@@ -176,24 +218,28 @@ class Link(QObject):
 
     def poll(self):
         d=self.d
+        if self.timer.interval()==16 and time.monotonic()>self.fast_until:
+            self.timer.setInterval(160)
         if self.reading:
             try: serial,data,error=self.results.get_nowait()
             except queue.Empty: return
             self.reading=False
+            self.seeking=False
             if serial==self.serial and self.enabled():
                 if error:
                     self.active=''
                     d.status(error)
-                if data: self.apply(*data)
+                if data and not self.delta: self.apply(*data)
         if not self.enabled():
             if self.page or self.key or self.delta: self.reset()
             return
         if self.older and not d.busy and not self.key:
             target,self.older=self.older,None
             if d.current==target: d.backfill(target,False,browse=True)
-        serial,gen,key,delta=self.serial,d.generation,self.key,self.delta
+        serial,gen,key,delta=self.serial,d.generation,self.key,max(-30000,min(30000,self.delta))
         self.key=''
-        self.delta=0
+        self.delta-=delta
+        self.seeking=bool(key)
         self.reading=True
         def run():
             def valid(): return serial==self.serial and gen==d.generation
@@ -204,30 +250,25 @@ class Link(QObject):
             self.results.put((serial,*result))
         threading.Thread(target=run,daemon=True).start()
 
-    def apply(self,names,selected):
+    def apply(self,names,selected,fraction=0):
         d=self.d
         keys=list(map(vision.normalize,names))
         page=list(dict.fromkeys(keys))
         if keys.count(selected)!=1: selected=''
         moved=page!=self.page
         changed=selected and selected!=self.active
-        if not moved and not changed: return
+        self.fraction=fraction
         if selected: self.active=selected
         if moved:
             autochat.sync(d.store,names,selected)
             # Keep previously seen neighbours on both sides of the viewport.
             old=self.order
             anchor=next((k for k in page if k in old),None)
-            pos=max(0,old.index(anchor)-page.index(anchor)) if anchor else len(old)
+            if not anchor: old=[]
+            pos=max(0,old.index(anchor)-page.index(anchor)) if anchor else 0
             rest=[k for k in old if k not in page]
             self.order=rest[:pos]+page+rest[pos:]
             self.page=page
-            d.refresh(preserve=True,list_only=True)
-        by_name={vision.normalize(item.text(0)):item for item in d.list.rows.values()}
-        with QSignalBlocker(d.list):
-            if changed and selected in by_name:
-                d.list.setCurrentItem(by_name[selected])
-                d.select()
-            if moved and not d.search.text():
-                first=next((by_name[n] for n in page if n in by_name),None)
-                if first: d.list.scrollToItem(first,QAbstractItemView.PositionAtTop)
+            if self.mirroring() and (old!=self.order or not d.list.linked):
+                d.refresh(preserve=True,list_only=True)
+        self.align(select=changed or moved)

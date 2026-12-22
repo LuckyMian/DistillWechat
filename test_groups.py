@@ -10,18 +10,64 @@ from ledger import Store
 
 
 class GroupTests(unittest.TestCase):
+    def test_link_partial_rows_bursts_and_local_filters(self):
+        from app import Desk,QWidget,application
+        from PySide6.QtCore import Qt,QPoint
+        from PySide6.QtGui import QWheelEvent
+        qt=application()
+        root=QWidget()
+        d=Desk(root,self.s.home/'scrolling')
+        d.link.timer.stop()
+        try:
+            d.running=True
+            names=[f'会话{n}' for n in reversed(range(15))]
+            d.store.add('本地归档','重要私聊')
+            d.cat_filter.setCurrentText('重要私聊')
+            d.list.setFixedHeight(440)
+            d.link.apply(names[:8],names[2])
+            self.assertEqual([item.text(0) for item in d.list.rows.values()],names[:8])
+            bar=d.list.verticalScrollBar()
+            height=d.list.sizeHintForRow(0)
+            with patch.object(d,'refresh',wraps=d.refresh) as refresh:
+                d.link.apply(names[:8],names[2],.5)
+                self.assertEqual(bar.value(),round(height/2))
+                refresh.assert_not_called()
+            serial=d.link.serial
+            for n in range(4):
+                pos=bar.value()
+                event=QWheelEvent(QPoint(),QPoint(),QPoint(),QPoint(0,-120),Qt.NoButton,
+                                  Qt.NoModifier,Qt.ScrollUpdate,False)
+                qt.sendEvent(d.list.viewport(),event)
+                self.assertGreater(bar.value(),pos)
+            self.assertEqual(d.link.delta,-480)
+            self.assertEqual(d.link.serial,serial)
+            d.link.apply(names[2:10],names[2],.25)
+            self.assertEqual(bar.value(),round(2.25*height))
+            d.follow.setChecked(False)
+            self.assertEqual([item.text(0) for item in d.list.rows.values()],['本地归档'])
+            d.follow.setChecked(True)
+            self.assertEqual(d.title.text(),names[2])
+            d.link.apply(names[10:],names[11])
+            self.assertEqual([item.text(0) for item in d.list.rows.values()],names[10:])
+        finally:
+            d.link.timer.stop()
+            d.running=False
+            d.store.db.close()
+            root.close()
+            root.deleteLater()
+
     def test_link_opens_only_stable_unique_row(self):
         import session_link as link
         from contextlib import nullcontext
         root=Mock(NativeWindowHandle=11)
-        bounds,rect=Mock(),Mock(top=100)
+        bounds,rect=Mock(top=115),Mock(top=100,bottom=160)
         before=(bounds,[('目标',rect)],'原聊天')
         after=(bounds,[('目标',rect)],'目标')
         with patch.object(link.vision,'find',return_value=(11,12)),patch.object(
                 link.wx_access,'controls',return_value=nullcontext(root)),patch.object(
                 link,'post') as send,patch.object(link.time,'sleep'),patch.object(link,'snapshot') as snap:
             snap.side_effect=[before,before,after]
-            self.assertEqual(link.read_live('目标',0,lambda:True),(['目标'],'目标'))
+            self.assertEqual(link.read_live('目标',0,lambda:True),(['目标'],'目标',.25))
             self.assertEqual(send.call_count,1)
             self.assertEqual(send.call_args.args[2:4],(rect,0))
             send.reset_mock()

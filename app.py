@@ -167,23 +167,31 @@ class Desk:
         index=self.list.indexOfTopLevelItem(previous) if previous else 0
         blocker=QSignalBlocker(self.list)
         self.list.clear()
-        rank={key:n for n,key in enumerate(self.link.order)}
+        linked=self.link.mirroring()
+        self.list.linked=linked
+        self.cat_filter.setEnabled(not linked)
+        self.domain_filter.setEnabled(not linked)
+        self.follow.setEnabled(self.link.enabled())
         chats=self.store.db.execute('SELECT * FROM chats ORDER BY name')
-        for c in sorted(chats,key=lambda c:rank.get(vision.normalize(c['name']),len(rank))):
-            if self.matches_filters(c) and self.search.text().lower() in (c['name']+c['cat']+c['domain']).lower():
+        if linked:
+            by_name={vision.normalize(c['name']):c for c in chats}
+            chats=[by_name[k] for k in self.link.order if k in by_name]
+        for c in chats:
+            if linked or (self.matches_filters(c) and self.search.text().lower() in (c['name']+c['cat']+c['domain']).lower()):
                 item=self.list.append((c['name'],c['cat'],c['domain']),str(c['id']))
                 if c['id'] in self.unread and c['cat']!=CATS[-1]:
                     item.setIcon(0,self.unread_icon)
         ids=list(self.list.rows)
-        if str(self.current) not in ids:
+        if str(self.current) not in ids and not (linked and self.store.chat(self.current)):
             list_only=False
             nearest=min(index,len(ids)-1) if preserve else 0
             self.current=int(ids[nearest]) if ids else None
-        if self.current:
+        if str(self.current) in ids:
             self.list.reveal(str(self.current))
-        if preserve:
+        if preserve or linked:
             self.list.doItemsLayout()
-            bar.setValue(position)
+            if linked: self.link.align()
+            else: bar.setValue(position)
         if not list_only: self.details()
 
     def select(self):
@@ -277,6 +285,7 @@ class Desk:
         if not ok: return
         if name and name.strip():
             i=self.store.add(name)
+            self.follow.setChecked(False)
             self.cat_filter.setCurrentIndex(0)
             self.domain_filter.setCurrentIndex(0)
             self.search.setText('')
@@ -489,7 +498,7 @@ class Desk:
         self.generation+=1
         self.link.reset()
         self.store.set('auto_list',str(int(self.discover.isChecked())))
-        self.details()
+        self.refresh()
 
     def scan_list(self, startup=False):
         if startup and (self.busy or self.running or not self.discover.isChecked()): return
@@ -598,6 +607,8 @@ class Desk:
         else: callback(result)
 
     def control_state(self):
+        self.follow.setEnabled(self.link.enabled())
+        if self.list.linked and not self.link.enabled(): self.refresh()
         self.view_wx.setEnabled(bool(self.lease))
         self.unlock.setEnabled(self.running)
         self.unlock.setText('恢复接管' if self.running and not self.lease else '解锁微信')
