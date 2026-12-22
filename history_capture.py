@@ -137,6 +137,45 @@ def vertical_overlap(before, after):
     return None
 
 
+def locate_session(driver,key,frame,layout,progress):
+    """Only manual backfill may move the session list. Never open a container."""
+    import wx_access
+    original=layout[1]
+    def verified():
+        if not layout[0]:
+            raise RuntimeError('未识别到普通会话列表，已跳过折叠或不可见聊天')
+        if layout[1] and layout[1]!=original:
+            raise RuntimeError('查找时当前聊天已变化，请重新补采')
+        if sum(autochat.matches(n,key) for n,_ in layout[0])>1:
+            raise RuntimeError('存在同名或相似会话，无法唯一定位')
+        return point(layout,key)
+
+    if verified(): return frame,layout
+    progress('正在微信普通会话列表中定位目标…')
+    state=wx_access.reveal_session(driver,key)
+    if state=='duplicate': raise RuntimeError('微信列表中有同名会话，已停止补采')
+    if state=='scrolled':
+        frame=driver.grab()
+        layout=visible(frame,capture=True)
+        if verified(): return frame,layout
+
+    # WeChat may expose only the visible UIA children. Scan overlapping pages
+    # above the starting position, then down from the upper boundary.
+    for direction,limit in ((1,12),(-1,36)):
+        stationary=0
+        for step in range(limit):
+            rows,_,_,left,scale=layout
+            progress(f'查找普通会话 · 向{"上" if direction>0 else "下"}翻页 {step+1}/{limit}')
+            y=rows[len(rows)//2][1]+round(12*scale)
+            driver.send(frame,(left+round(75*scale),y),direction*120*min(3,max(1,len(rows)//2)))
+            frame=driver.grab()
+            layout=visible(frame,capture=True)
+            if verified(): return frame,layout
+            stationary=stationary+1 if rows==layout[0] else 0
+            if stationary>=2: break
+    raise RuntimeError('普通列表翻页后仍未找到目标，请核对微信会话名称；折叠聊天不会采集')
+
+
 def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
     """Check the full title on every page before reading any message text."""
     import numpy as np
@@ -157,13 +196,17 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
         return (diff>24).mean()<.001
     key=vision.normalize(name)
     frame=driver.grab()
-    layout=checked(frame)
-    original=layout[1]
     if not key or key.endswith('…') or key in SYSTEM or autochat.folded(key):
         raise RuntimeError('会话名称不完整或属于系统入口')
+    if live and not getattr(driver,'automatic',True) and not newest:
+        layout=visible(frame,capture=True)
+        frame,layout=locate_session(driver,key,frame,layout,progress)
+    else:
+        layout=checked(frame)
+    original=layout[1]
     if original!=key:
         target=destination(layout,key)
-        if not target: raise RuntimeError('目标会话不在可见列表或名称有歧义')
+        if not target: raise RuntimeError('未能在普通列表唯一定位目标，已跳过')
         driver.send(frame,target)
         for attempt in range(3):
             if attempt:
@@ -294,6 +337,12 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
                     frame=driver.grab()
                     layout=checked(frame)
                 previous=destination(layout,original)
+                if (not previous and live and not driver.automatic and layout[1]==key
+                        and layout[0] and not autochat.folded(original)
+                        and wx_access.reveal_session(driver,original)=='scrolled'):
+                    frame=driver.grab()
+                    layout=visible(frame,capture=True)
+                    previous=destination(layout,original)
                 if layout[1]==key and previous:
                     driver.send(frame,previous)
                 else: status='原会话不在可见列表，停留在目标聊天'

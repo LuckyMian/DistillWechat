@@ -33,6 +33,25 @@ def sessions():
         return []
 
 
+def reveal_session(driver,key):
+    """Scroll an exact, unique normal-list item into view without selecting it."""
+    try:
+        with controls() as root:
+            items=[item for item in find(root,'session_list').GetChildren()
+                   if item.AutomationId.startswith('session_item_') and
+                   vision.normalize(item.AutomationId.removeprefix('session_item_'))==key]
+            if len(items)>1: return 'duplicate'
+            if not items: return 'missing'
+            pattern=items[0].GetScrollItemPattern()
+            if not pattern: return 'unsupported'
+            driver.check()
+            pattern.ScrollIntoView(waitTime=.35)
+            return 'scrolled'
+    except Exception:
+        driver.check()
+        return 'unsupported'
+
+
 def expand(rows,names):
     result=[]
     for label,y in rows:

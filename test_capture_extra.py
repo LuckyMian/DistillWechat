@@ -33,6 +33,35 @@ class CaptureExtra(unittest.TestCase):
         self.assertEqual(read.call_count,1)
         self.assertEqual(driver.send.call_count,2)
 
+    def test_manual_locate_scrolls_then_rechecks(self):
+        start=([('其他',30)],'其他',self.layout[2],61,1)
+        found=([('项目',95)],'其他',self.layout[2],61,1)
+        driver=Mock()
+        driver.grab.return_value=self.img
+        for state in ('scrolled','unsupported'):
+            driver.reset_mock()
+            with patch('wx_access.reveal_session',return_value=state),patch.object(
+                    hc,'visible',return_value=found):
+                _,layout=hc.locate_session(driver,'项目',self.img,start,Mock())
+            self.assertEqual(hc.point(layout,'项目'),(135,110))
+            self.assertEqual(driver.send.call_count,int(state=='unsupported'))
+            if state=='unsupported': self.assertEqual(driver.send.call_args.args[-1],120)
+
+    def test_manual_locate_stops_at_folded_list_or_duplicate(self):
+        driver=Mock()
+        for rows in ([],[('项目',30),('项目',95)]):
+            with self.assertRaises(RuntimeError),patch('wx_access.reveal_session') as reveal:
+                hc.locate_session(driver,'项目',self.img,(rows,*self.layout[1:]),Mock())
+            reveal.assert_not_called()
+        driver.send.assert_not_called()
+
+    def test_manual_locate_stops_when_list_stalls(self):
+        driver=Mock()
+        with patch('wx_access.reveal_session',return_value='missing'),patch.object(
+                hc,'visible',return_value=self.layout),self.assertRaisesRegex(RuntimeError,'翻页后'):
+            hc.locate_session(driver,'其他',self.img,self.layout,Mock())
+        self.assertEqual([c.args[-1] for c in driver.send.call_args_list],[120,120,-120,-120])
+
     def test_overlap(self):
         self.assertAlmostEqual(hc.vertical_overlap(self.img[200:400],self.img[156:356]),.78)
         blank=np.zeros_like(self.img)
