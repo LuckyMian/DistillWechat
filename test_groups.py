@@ -29,6 +29,61 @@ class GroupTests(unittest.TestCase):
         self.s.ingest(i,'2026-12-22 09:00 甲：周末一起去爬山')
         self.assertTrue(period_report.records(self.s,'2026-12-22 00:00','2026-12-22 23:59','个人群','个人'))
 
+    def test_image_observations(self):
+        i=self.s.add('设计','内部项目群')
+        body='[图片] 012345abcdef'
+        self.s.ingest(i,'设计师：[图片]','列表摘要 · 未读标记 · 采集时间',stamp='2026-12-22 11:57:27')
+        self.s.ingest(i,[('设计师',body,'2026-12-22 11:57')],'窗口 OCR')
+        with patch('ledger.now',return_value='2026-12-22 12:02:17'):
+            self.s.ingest(i,[('设计帅',body)],'窗口 OCR')
+        self.assertEqual([(r['author'],r['stamp']) for r in self.s.rows(i)],[('设计师','2026-12-22 11:57')])
+        self.s.ingest(i,[('设计师',body,'2026-12-22 11:59')],'窗口 OCR')
+        self.assertEqual(len(self.s.rows(i)),2)
+
+    def test_viewer_image(self):
+        import cv2,numpy as np
+        from chat_media import Clip
+        from project_images import enlarged
+        art=np.random.default_rng(2).integers(0,255,(150,240,3),dtype=np.uint8)
+        art=cv2.GaussianBlur(art,(5,5),1)
+        thumb=cv2.imencode('.png',art)[1].tobytes()
+        view=np.zeros((600,900,3),dtype=np.uint8)
+        view[70:520,90:810]=cv2.resize(art,(720,450))
+        data=enlarged(thumb,view)
+        self.assertTrue(data)
+        self.assertIsNone(enlarged(thumb,np.zeros_like(view)))
+        clip=Clip('图片',(0,0,240,150),thumb,data)
+        i=self.s.add('设计','内部项目群')
+        self.assertEqual(self.s.store_capture(i,[('',clip.marker)],[clip]),(1,1))
+        f=self.s.linked_media(i,clip.marker)
+        self.assertEqual((self.s.directory(i)/f['path']).read_bytes(),data)
+        self.assertIn(clip.marker,self.s.large_markers(i))
+
+    def test_project_image_checks_before_open_and_preserves_thumbnail(self):
+        from chat_media import Clip
+        import project_images
+        driver=Mock(automatic=True,known_images=set(),retry_images={},missed_images=0)
+        driver.target=(10,20)
+        box=(0,0,300,200)
+        from sample_ui import media_sample
+        driver.grab.return_value=media_sample()
+        clip=Clip('图片',(20,10,200,140),b'thumbnail')
+        clips=[clip]
+        with patch('autochat.scan',return_value=(['其他群'],'其他群',box)):
+            project_images.upgrade(driver,'设计群',box,clips)
+        driver.send.assert_not_called()
+        self.assertEqual(clips,[clip])
+        self.assertEqual(driver.missed_images,1)
+        with patch('project_images.open_large',return_value=b'large') as opened:
+            project_images.upgrade(driver,'设计群',box,clips)
+            opened.assert_not_called()
+            driver.automatic=False
+            project_images.upgrade(driver,'设计群',box,clips)
+            self.assertEqual(clips[0].large,b'large')
+            self.assertEqual(clips[0].marker,clip.marker)
+            project_images.upgrade(driver,'设计群',box,clips)
+            opened.assert_called_once()
+
     def test_company_types(self):
         for cat in PROJECTS:
             i=self.s.add(cat,cat)
@@ -66,10 +121,20 @@ class GroupTests(unittest.TestCase):
             self.assertIsNone(history_capture.point(([(name,12)],'',None,60,1),name))
             self.assertEqual(autochat.sidebar(None,(None,0,0,1,[]),[(name,20)],'',[],'项目群'),([],[]))
         self.assertFalse(autochat.folded('折叠屏设计群'))
-        self.assertEqual(autochat.visible_names(['折叠的群聊'],'工程群',None),[])
-        names=autochat.visible_names(['折叠的群聊'],'工程群',(1,2,3,4))
-        self.assertEqual(names,['工程群'])
-        self.assertEqual(autochat.sync(self.s,names,'工程群'),1)
+        from sample_ui import synthetic
+        frame=synthetic('工程群','不应采集')
+        with patch('autochat.session_rows',return_value=[('折叠的群聊',94)]):
+            self.assertEqual(autochat.scan(frame),([],'',None))
+            self.assertEqual(autochat.monitor(frame,[(1,'工程群','项目群')],'普通私聊'),([],'',None,[],[]))
+            driver=Mock()
+            driver.grab.return_value=frame
+            with self.assertRaisesRegex(RuntimeError,'折叠'),patch('vision.bubble_rows') as read:
+                history_capture.collect('工程群',driver)
+            read.assert_not_called()
+            driver.send.assert_not_called()
+        with patch('autochat.folded_view',return_value=True),patch('autochat.labels') as labels:
+            self.assertEqual(autochat.scan(frame),([],'',None))
+            labels.assert_not_called()
 
     def test_edit_keeps_scroll_and_nearest_chat(self):
         from app import Desk,QWidget,application

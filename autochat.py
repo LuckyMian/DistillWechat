@@ -10,13 +10,19 @@ def folded(name):
         r'(?:[\[【(]?\d+\+?(?:条|个)?[\]】)]?)?[›>∨∧]?',key))
 
 
-def visible_names(names,title,box):
-    # A child of a collapsed section may only be visible in the active pane.
-    visible=[n for n in names if not folded(n)]
-    if (len(visible)<len(names) and title and box and not folded(title)
-            and not any(matches(n,title) for n in visible)):
-        visible.append(title)
-    return visible
+def listed(names,title):
+    key=vision.normalize(title)
+    return bool(key and not folded(key) and not key.endswith('…')
+                and sum(vision.normalize(n)==key for n in names)==1)
+
+
+def folded_view(frame,info):
+    # In the folded list, individual rows look just like ordinary chats.
+    gray,left,right,s,_=info
+    bottom=physical(68,s)
+    if gray[:bottom,left+4:right-4].std()<2: return False
+    tokens=vision.recognize(frame[:bottom,left:right])
+    return any(folded(text) for text,_,_ in tokens) or folded(''.join(t for t,_,_ in tokens))
 
 
 def spans(mask):
@@ -95,26 +101,31 @@ def session_rows(info,live):
     return rows
 
 
+def capture_rows(frame,info,live):
+    if folded_view(frame,info): return []
+    return [(n,y) for n,y in session_rows(info,live) if not folded(n)]
+
+
 def scan(frame,*,live=False):
     info=layout(frame)
     if not info: return [],'',None
     g,left,right,s,starts=info
-    names=[name for name,_ in session_rows(info,live)]
+    names=[name for name,_ in capture_rows(frame,info,live)]
     title,box=active(frame,g,right,s)
-    if folded(title): title,box='',None
-    return visible_names(names,title,box),title,box
+    if not listed(names,title): title,box='',None
+    return names,title,box
 
 
 def monitor(frame,chats,default,*,live=False):
     info=layout(frame)
     if not info: return [],'',None,[],[]
     g,left,right,s,_=info
-    rows=session_rows(info,live)
+    rows=capture_rows(frame,info,live)
     names=[name for name,_ in rows]
     title,box=active(frame,g,right,s)
-    if folded(title): title,box='',None
+    if not listed(names,title): title,box='',None
     previews,unread=sidebar(frame,info,rows,title,chats,default)
-    return visible_names(names,title,box),title,box,previews,unread
+    return names,title,box,previews,unread
 
 
 def sidebar(frame,info,rows,title,chats,default):

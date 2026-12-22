@@ -9,11 +9,11 @@ from chat_time import merge_page
 
 SYSTEM={'微信团队','公众号','服务号','订阅号','订阅号消息','折叠的群聊','新的朋友','视频号','微信支付'}
 
-def visible(frame):
+def visible(frame,*,capture=False):
     info=autochat.layout(frame)
     if not info: raise RuntimeError('未识别到微信会话列表')
     gray,left,right,scale,_=info
-    rows=autochat.labels(*info,positions=True)
+    rows=autochat.capture_rows(frame,info,True) if capture else autochat.labels(*info,positions=True)
     title,box=autochat.active(frame,gray,right,scale)
     return rows,title,box,left,scale
 
@@ -76,17 +76,20 @@ class Driver:
         self.check()
         return frame
 
-    def send(self,frame,point,delta=0):
-        import win32gui as gui,win32con as con
+    def screen_point(self,frame,point):
         self.check()
-        hwnd=self.target[0]
         rect=wintypes.RECT()
-        if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd,9,ctypes.byref(rect),ctypes.sizeof(rect)):
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(self.target[0],9,ctypes.byref(rect),ctypes.sizeof(rect)):
             raise RuntimeError('无法定位微信窗口')
         h,w=frame.shape[:2]
         if abs(rect.right-rect.left-w)>2 or abs(rect.bottom-rect.top-h)>2:
             raise RuntimeError('窗口大小变化，停止补采')
-        screen=(rect.left+int(point[0]),rect.top+int(point[1]))
+        return rect.left+int(point[0]),rect.top+int(point[1])
+
+    def send(self,frame,point,delta=0,*,double=False):
+        import win32gui as gui,win32con as con
+        hwnd=self.target[0]
+        screen=self.screen_point(frame,point)
         x,y=gui.ScreenToClient(hwnd,screen)
         _,_,cw,ch=gui.GetClientRect(hwnd)
         if not (0<x<cw and 0<y<ch): raise RuntimeError('位置在窗口外')
@@ -99,6 +102,9 @@ class Driver:
         else:
             gui.PostMessage(hwnd,con.WM_LBUTTONDOWN,con.MK_LBUTTON,pack(x,y))
             gui.PostMessage(hwnd,con.WM_LBUTTONUP,0,pack(x,y))
+            if double:
+                gui.PostMessage(hwnd,con.WM_LBUTTONDBLCLK,con.MK_LBUTTON,pack(x,y))
+                gui.PostMessage(hwnd,con.WM_LBUTTONUP,0,pack(x,y))
         time.sleep(.42)
         if self.lease is not None and gui.GetForegroundWindow()==hwnd:
             raise RuntimeError('微信成为前台，停止切换')
@@ -136,6 +142,11 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
     import numpy as np
     import wx_access
     live=type(driver) is Driver
+    def checked(frame):
+        layout=visible(frame,capture=True)
+        if layout[1]==key and not autochat.listed([n for n,_ in layout[0]],key):
+            raise RuntimeError('目标不在普通会话列表，已跳过折叠或不可见聊天')
+        return layout
     def destination(layout,target):
         if live and any(n.endswith('…') for n,_ in layout[0]):
             layout=(wx_access.expand(layout[0],wx_access.sessions()),*layout[1:])
@@ -146,7 +157,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
         return (diff>24).mean()<.001
     key=vision.normalize(name)
     frame=driver.grab()
-    layout=visible(frame)
+    layout=checked(frame)
     original=layout[1]
     if not key or key.endswith('…') or key in SYSTEM or autochat.folded(key):
         raise RuntimeError('会话名称不完整或属于系统入口')
@@ -159,7 +170,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
                 progress('等待微信加载目标会话…')
                 time.sleep(.35)
             frame=driver.grab()
-            layout=visible(frame)
+            layout=checked(frame)
             if layout[1]==key and layout[2]: break
             if layout[1] and layout[1] not in (original,key): break
     if layout[1]!=key or not layout[2]:
@@ -175,7 +186,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
             previous=frame[y:b,x:r]
             driver.send(frame,((x+r)//2,(y+b)//2),-120*12)
             frame=driver.grab()
-            layout=visible(frame)
+            layout=checked(frame)
             if layout[1]!=key or layout[2]!=box:
                 raise RuntimeError('新消息定位后标题或布局变化，跳过正文')
             if unchanged(previous,frame[y:b,x:r]): break
@@ -195,6 +206,14 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
             x,y,r,b=box
             area=frame[y:b,x:r]
             pages.append((area.copy(),wx_access.messages(key) if live else []))
+            if live and media is not None and hasattr(driver,'known_images'):
+                from chat_media import extract
+                import project_images
+                clips=[c for c in extract(area,scale) if c.marker not in media]
+                if clips:
+                    progress('正在核验项目图片并尝试保存大图…')
+                    project_images.upgrade(driver,key,box,clips)
+                    for clip in clips: media[clip.marker]=clip
             progress(f'采集正文 · 已核验 {len(pages)} / {steps+1} 帧')
             if step==steps: break
             if (len(pages)+1)*area.nbytes>192*1024**2:
@@ -203,7 +222,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
             center=((x+r)//2,(y+b)//2)
             driver.send(frame,center,120*ticks)
             frame=driver.grab()
-            layout=visible(frame)
+            layout=checked(frame)
             if layout[1]!=key or layout[2]!=box:
                 status='标题或布局改变，已停止'
                 break
@@ -213,7 +232,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
                 progress('首屏未变化，等待历史消息加载…')
                 time.sleep(.45)
                 frame=driver.grab()
-                layout=visible(frame)
+                layout=checked(frame)
                 if layout[1]!=key or layout[2]!=box:
                     status='等待加载时标题或布局改变，已停止'
                     break
@@ -223,7 +242,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
                     driver.send(frame,(x+(r-x)*3//4,y+(b-y)//3),120)
                     time.sleep(.35)
                     frame=driver.grab()
-                    layout=visible(frame)
+                    layout=checked(frame)
                     if layout[1]!=key or layout[2]!=box:
                         status='重试时标题或布局改变，已停止'
                         break
@@ -243,7 +262,7 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
                 offset-=1
                 ticks=1
                 frame=driver.grab()
-                layout=visible(frame)
+                layout=checked(frame)
                 if layout[1]!=key or layout[2]!=box:
                     status='纠偏时标题或布局改变，已停止'
                     break
@@ -267,13 +286,13 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
             for _ in range(offset):
                 driver.send(frame,((x+r)//2,(y+b)//2),-120)
                 frame=driver.grab()
-                layout=visible(frame)
+                layout=checked(frame)
                 if layout[1]!=key or layout[2]!=box:
                     raise RuntimeError('恢复时标题或布局改变')
             if not newest and original and original!=key:
                 if not offset:
                     frame=driver.grab()
-                    layout=visible(frame)
+                    layout=checked(frame)
                 previous=destination(layout,original)
                 if layout[1]==key and previous:
                     driver.send(frame,previous)
@@ -294,4 +313,5 @@ def collect(name,driver,steps=3,progress=lambda _:None,newest=False,media=None):
     if uncertain: status+=f' · {uncertain} 处重叠待核对'
     if corrections: status+=f' · 纠偏 {corrections} 次'
     if not lines: status+=' · 未识别到正文'
+    if live and getattr(driver,'missed_images',0): status+=' · 部分大图未核实，保留快照'
     return lines,len(pages),status

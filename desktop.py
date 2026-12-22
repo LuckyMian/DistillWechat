@@ -325,7 +325,7 @@ def build_ui(d):
     d.unlock.setToolTip('解锁后仅采集可见消息。手动点击恢复接管，才会再次切换会话和滚动。')
     d.toggle = button(bar,'开始监控',d.switch,True)
 
-    split = QSplitter()
+    split = d.split = QSplitter()
     split.setChildrenCollapsible(False)
     split.setHandleWidth(14)
     outer.addWidget(split,1)
@@ -432,7 +432,7 @@ def build_ui(d):
     d.discover = check(capture,'启动时自动识别，监控时自动添加新会话（关闭后仅使用手动框选）',
                        d.store.pref('auto_list','1')=='1',d.discovery_setting)
     d.patrol = check(capture,'没有新消息时逐个补采可见会话（每个会话一次）',False,d.patrol_changed)
-    d.pics = check(capture,'提取图片（跳过表情，所有监控会话，保存可见画面，动图仅截取静帧）',
+    d.pics = check(capture,'提取图片（项目群接管或补采时尝试打开并保存大图，未核实时保留快照）',
                    d.store.pref('preview','1')=='1',d.picture_setting)
     a = panel(capture,True)
     for key,attr,title,values,default in [

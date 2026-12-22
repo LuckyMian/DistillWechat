@@ -19,13 +19,17 @@ def find(allow_minimized=False):
     if not allow_minimized and g.IsIconic(windows[0][0]): raise RuntimeError('微信已最小化，请手动还原')
     return windows[0]
 
-def grab_child(pipe):
+def grab_child(pipe,viewer=None):
     try:
         ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
         from windows_capture import WindowsCapture
         import numpy as np
         target=find()
-        cap=WindowsCapture(window_hwnd=target[0],cursor_capture=False)
+        if viewer is not None:
+            import win32process
+            if win32process.GetWindowThreadProcessId(viewer)[1]!=target[1]:
+                raise RuntimeError('查看器不属于当前微信')
+        cap=WindowsCapture(window_hwnd=viewer or target[0],cursor_capture=False)
         frames=[]
         @cap.event
         def on_frame_arrived(frame,control):
@@ -129,10 +133,10 @@ class PersistentCapture:
         with self.lock: self._stop()
 
 
-def grab(session=None):
+def grab(session=None,*,viewer=None):
     if session is not None: return session.read()
     rx,tx=mp.Pipe(False)
-    child=mp.Process(target=grab_child,args=(tx,),daemon=True)
+    child=mp.Process(target=grab_child,args=(tx,viewer),daemon=True)
     child.start()
     tx.close()
     try:

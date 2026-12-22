@@ -40,6 +40,8 @@ class Desk:
         self.events=queue.Queue()
         self.scanned={}
         self.reviewed={}
+        self.retry_images={}
+        self.large_images={}
         build_ui(self)
         from reply_ui import Composer
         self.composer=Composer(self)
@@ -61,10 +63,10 @@ class Desk:
 
     def guide(self):
         QMessageBox.information(self.root,'DistillWechat · 使用说明',
-            '① 启动时自动识别微信可见会话。点击左侧分类即可修改。不监控会话不会整理正文。\n\n'
+            '① 启动时恢复上次档案和布局，自动接管微信。请确认登录账号一致。折叠和不监控的会话会跳过。\n\n'
             '② 粘贴文字或导入 TXT。支持“2026-12-20 15:20 小林：明天开会”。双击记录可修正。\n\n'
             '③ 开始监控后自动匹配当前标题和消息区，微信主窗口会被锁定并调整尺寸，自动切换可能标为已读。「解锁微信」可自行操作并继续采集可见消息，点「恢复接管」重新开启自动切换。\n\n'
-            '④ 图片快照可在「图片与附件」中双击查看并另存。动图仅捕获静帧，已下载原件可单独导入。\n\n'
+            '④ 项目群在接管监控或补采时会尝试打开图片，保存核验过的查看器大图。失败时保留快照，可再次补采。双击图片可查看尺寸并另存。\n\n'
             '⑤ 整理文档为自动生成的 Markdown，手工编辑前请另存。打印预览在浏览器打开，可打印成 PDF。\n\n'
             '⑥ 本地 AI 需另配 Ollama 模型。离线要点和 OCR 无需该服务。退出软件会停止监控。')
 
@@ -106,6 +108,36 @@ class Desk:
         self.note.setText(str(msg)[:86])
         self.note.setToolTip(str(msg))
         self.console.appendPlainText(now()+'   '+str(msg))
+
+    def layout_fields(self):
+        return [self.root,self.split,self.list.header(),self.entries.header(),
+                self.tasks.header(),self.assets.header()]
+
+    def save_layout(self):
+        fields=self.layout_fields()
+        states=[bytes((w.saveGeometry() if w is self.root else w.saveState()).toBase64()).decode()
+                for w in fields]
+        self.store.set('workspace',json.dumps(dict(states=states,tab=self.tabs.currentIndex(),
+            categories=self.cat_filter.selected,domains=self.domain_filter.selected,
+            current=self.current,scroll=self.list.verticalScrollBar().value())))
+
+    def restore_layout(self):
+        from PySide6.QtCore import QByteArray
+        try:
+            data=json.loads(self.store.pref('workspace','{}'))
+            if not data: return
+            for w,state in zip(self.layout_fields(),data['states']):
+                raw=QByteArray.fromBase64(state.encode())
+                if w is self.root: w.restoreGeometry(raw)
+                else: w.restoreState(raw)
+            for field,key in [(self.cat_filter,'categories'),(self.domain_filter,'domains')]:
+                field._select([n for n in data[key] if n in field.boxes and n!=field.title])
+            self.current=data['current']
+            self.refresh()
+            self.tabs.setCurrentIndex(data['tab'])
+            QTimer.singleShot(0,self.root,lambda:self.list.verticalScrollBar().setValue(data['scroll']))
+        except (AttributeError,KeyError,TypeError,ValueError):
+            self.status('上次布局无法完整恢复，已使用可用设置')
 
     def error(self,e):
         self.status('操作失败 · '+type(e).__name__)
@@ -190,13 +222,18 @@ class Desk:
             self.thumbnails={key:pic for key,pic in self.thumbnails.items() if key in recent}
             for f in files:
                 key=f['key'][:12]
-                if key in recent and '快照' in f['source'] and key not in self.thumbnails:
+                if key in recent and ('快照' in f['source'] or '大图' in f['source']) and key not in self.thumbnails:
                     path=self.store.directory(self.current)/f['path']
                     self.thumbnails[key]=QIcon(str(path))
                 row=self.assets.append((f['stamp'],f['source'],Path(f['path']).name[13:]),str(f['id']))
                 if key in self.thumbnails: row.setIcon(0,self.thumbnails[key])
             for item in self.entries.rows.values():
                 key=marker_key(item.text(5))
+                if key:
+                    large=self.store.has_large(self.current,item.text(5))
+                    if large:
+                        key=large['key'][:12]
+                        if item.text(0)=='图片': item.setText(0,'大图')
                 if key in self.thumbnails: item.setIcon(5,self.thumbnails[key])
         else: self.thumbnails.clear()
         self.refresh_tasks()
@@ -628,6 +665,12 @@ class Desk:
             if self.reviewed[key]: kept.append(clip)
         return kept,failed
 
+    def image_driver(self,driver,known):
+        driver.known_images=known
+        driver.retry_images=self.retry_images
+        driver.missed_images=0
+        return driver
+
     def backfill(self,i,automatic,newest=False):
         if self.running and not self.lease: return
         chat=self.store.chat(i)
@@ -638,6 +681,7 @@ class Desk:
         session=self.capture
         lease=self.lease
         media={} if self.pics.isChecked() else None
+        known=self.store.large_markers(i) if media is not None and chat['cat'] in PROJECTS else None
         model=self.store.pref('model') if chat['cat'] in PROJECTS and self.store.pref('filter')=='1' else ''
         self.visited.add(i)
         def update(text):
@@ -649,6 +693,7 @@ class Desk:
                 driver=history.Driver(lambda:self.generation==gen,automatic)
                 driver.lease=lease
                 driver.capture=stream
+                if known is not None: self.image_driver(driver,known)
                 data=history.collect(name,driver,steps,update,newest,media)
                 clips,failed=self.review_clips(list((media or {}).values()),model,gen)
                 return (*data,clips,failed,getattr(driver,'is_group',None))
@@ -658,6 +703,7 @@ class Desk:
             if gen!=self.generation: return
             text,pages,state,clips,failed,group=data
             count,saved=self.store.store_capture(i,text,clips,bool(model))
+            if saved: self.large_images.pop(i,None)
             self.boards.observe(i,newest,group,bool(count))
             if count: self.twin.observe(i)
             if count or saved:
@@ -690,10 +736,12 @@ class Desk:
         folders=[]
         discover=self.discover.isChecked()
         session=self.capture
+        lease=self.lease
         default=self.default.currentText()
         notices=[]
         chats=[tuple(r) for r in self.store.db.execute('SELECT id,name,cat FROM chats')]
         allow_pics=self.pics.isChecked()
+        image_warnings=[]
         model=self.store.pref('model') if self.store.pref('filter')=='1' else ''
         for c in self.store.db.execute("SELECT * FROM chats WHERE cat!='不监控'"):
             if c['config']: configs.append((c['id'],json.loads(c['config']),allow_pics))
@@ -729,7 +777,7 @@ class Desk:
                     if discover:
                         names,title,box,previews,unread=autochat.monitor(frame,chats,default,live=True)
                         target=autochat.resolve(names,title,chats)
-                        if not title: msg='未识别到完整聊天标题，请检查微信是否打开聊天'
+                        if not title: msg='未确认普通列表中的会话，跳过折叠或不可见聊天'
                         elif any(autochat.matches(name,title) and cat==CATS[-1] for _,name,cat in chats):
                             msg='当前聊天已设为不监控，跳过正文'
                         else: msg='聊天标题未唯一匹配，请检查名称或重名会话'
@@ -741,12 +789,27 @@ class Desk:
                             wx_access.restore_quotes(result[1],wx_access.messages(title))
                         elif target: msg='已匹配标题，未定位输入区边界，跳过正文'
                     else:
-                        result=vision.analyze(frame,configs)
+                        names_in_view,_,_=autochat.scan(frame,live=True)
+                        allowed={i for i,name,_ in chats if autochat.listed(names_in_view,name)}
+                        result=vision.analyze(frame,[c for c in configs if c[0] in allowed
+                            and autochat.listed(names_in_view,autochat.MEMBER_COUNT.sub('',c[1]['token']))])
                         msg='尺寸或标题未匹配，已跳过'
-                    if result and model and any(cid==result[0] and cat in PROJECTS for cid,_,cat in chats):
+                    if result and result[2] and any(cid==result[0] and cat in PROJECTS for cid,_,cat in chats):
                         i,text,pics=result
                         pics,ai_failed=self.review_clips(pics,model,gen)
                         result=(i,text,pics)
+                        if pics and lease and discover and gen==self.generation:
+                            import project_images
+                            if i not in self.large_images:
+                                reader=Store(home)
+                                try: self.large_images[i]=reader.large_markers(i)
+                                finally: reader.db.close()
+                            known=self.large_images[i].copy()
+                            driver=self.image_driver(history.Driver(lambda:self.generation==gen,True),known)
+                            driver.capture=session
+                            driver.lease=lease
+                            project_images.upgrade(driver,title,box,pics)
+                            if driver.missed_images: image_warnings.append('大图未核实，保留快照')
                 except Exception as e: msg=str(e) if isinstance(e,RuntimeError) else type(e).__name__
             return result,copied,warnings,msg,names,title,ai_failed,previews,unread,group
         def finish(data):
@@ -772,6 +835,7 @@ class Desk:
             if self.generation==gen and result:
                 i,text,pics=result
                 count,n=self.store.store_capture(i,text,pics,bool(model and self.store.chat(i)['cat'] in PROJECTS))
+                if n: self.large_images.pop(i,None)
                 self.boards.observe(i,True,group,bool(count))
                 if count: self.twin.observe(i)
                 if n or count: copied.add(i)
@@ -781,6 +845,7 @@ class Desk:
             for i in copied: self.store.report(i)
             if copied: self.details()
             if ai_failed: msg+=' · 视觉模型失败，已跳过未审核图片'
+            if image_warnings: msg+=' · '+image_warnings[0]
             summary=f'疑似未读 {len(marked)} · 新摘要 {summaries} · {msg} · 目录异常 {warnings}'
             if summary!=self.last_monitor_status or copied or added:
                 self.status(summary)

@@ -6,6 +6,34 @@ from ledger import Store, CATS
 
 
 class AccountTests(unittest.TestCase):
+    def test_saved_workspace(self):
+        from app import Desk,application,QWidget
+        from accounts import last_profile
+        from PySide6.QtCore import QSettings
+        qt=application()
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            home=profile_path(base,'A')
+            settings=QSettings(str(base/'startup.ini'),QSettings.IniFormat)
+            root=QWidget()
+            desk=Desk(root,home)
+            desk.cat_filter._select(['个人群','项目群'])
+            desk.domain_filter.setCurrentText('个人')
+            desk.tabs.setCurrentIndex(1)
+            desk.save_layout()
+            desk.cat_filter.setCurrentIndex(0)
+            desk.tabs.setCurrentIndex(0)
+            desk.restore_layout()
+            self.assertEqual(desk.cat_filter.selected,('个人群','项目群'))
+            self.assertEqual(desk.tabs.currentIndex(),1)
+            self.assertEqual(desk.domain_filter.selected,('个人',))
+            desk.store.db.close()
+            root.close()
+            root.deleteLater()
+            Store(profile_path(base,'B')).db.close()
+            settings.setValue('lastProfile','A')
+            self.assertEqual(last_profile(base,settings),('A',home))
+
     def test_separate_accounts_and_legacy(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

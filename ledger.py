@@ -93,8 +93,24 @@ class Store:
         CREATE TABLE IF NOT EXISTS personal(entry INTEGER PRIMARY KEY,description TEXT NOT NULL);
         CREATE TRIGGER IF NOT EXISTS drop_personal AFTER DELETE ON entries
             BEGIN DELETE FROM personal WHERE entry=OLD.id; END;
-        CREATE TEMP VIEW visible_entries AS SELECT * FROM entries
-            WHERE source='人工核对' OR NOT is_group_notice(body);
+        CREATE INDEX IF NOT EXISTS image_window ON entries(chat,stamp) WHERE body LIKE '[图片] %';
+        CREATE TEMP VIEW visible_entries AS SELECT e.* FROM entries e
+            WHERE e.source='人工核对' OR (NOT is_group_notice(e.body) AND NOT (
+                e.done=0 AND e.source LIKE '%采集时间%' AND
+                ((e.source LIKE '列表摘要%' AND e.body LIKE '%[图片]') OR
+                 (e.source LIKE '窗口 OCR%' AND e.body LIKE '[图片] %'))
+                AND NOT EXISTS(SELECT 1 FROM personal WHERE entry=e.id)
+                AND EXISTS(SELECT 1 FROM entries p WHERE p.chat=e.chat
+                    AND p.body LIKE '[图片] %' AND length(p.body)=17
+                    AND p.stamp BETWEEN strftime('%Y-%m-%d %H:%M',e.stamp,'-10 minutes')
+                                    AND datetime(e.stamp,'+10 minutes')
+                    AND ((e.source LIKE '窗口 OCR%' AND p.source LIKE '%微信分组时间'
+                          AND p.body=e.body)
+                      OR (e.source LIKE '列表摘要%' AND p.source LIKE '窗口 OCR%'
+                          AND e.body IN ('[图片]',p.author||'：[图片]',p.author||':[图片]')))
+                )));
+        CREATE TABLE IF NOT EXISTS large_images(chat INTEGER,marker TEXT,asset_key TEXT,
+            PRIMARY KEY(chat,marker));
         CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY,chat INTEGER,stamp TEXT,path TEXT,source TEXT,key TEXT,UNIQUE(chat,key));
         CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,v TEXT);
         """)
@@ -237,6 +253,7 @@ class Store:
         with self.db:
             self.db.execute('DELETE FROM entries WHERE chat=?',(i,))
             self.db.execute('DELETE FROM assets WHERE chat=?',(i,))
+            self.db.execute('DELETE FROM large_images WHERE chat=?',(i,))
             self.db.execute('DELETE FROM prefs WHERE k=?',('summary'+str(i),))
             self.db.execute('DELETE FROM prefs WHERE k=?',('board:'+str(i),))
             self.db.execute('DELETE FROM chats WHERE id=?',(i,))
@@ -270,6 +287,16 @@ class Store:
         accepted=set()
         for clip in clips:
             if clip.kind!='图片': continue
+            if clip.large:
+                key=digest(clip.large)
+                saved+=self.archive(i,'修改意见大图.png','微信查看器大图',clip.large)
+                with self.db:
+                    self.db.execute('INSERT OR REPLACE INTO large_images VALUES(?,?,?)',(i,clip.marker,key))
+                accepted.add(clip.marker)
+                continue
+            if self.has_large(i,clip.marker):
+                accepted.add(clip.marker)
+                continue
             source=('AI 筛选' if screened else '窗口')+'图片快照'
             saved+=self.archive(i,clip.kind+'.png',source,clip.data)
             accepted.add(clip.marker)
@@ -277,10 +304,17 @@ class Store:
             text=[r for r in text if not marker_key(r[1]) or r[1] in accepted]
         return self.ingest(i,text,'窗口 OCR'),saved
 
+    def large_markers(self,i):
+        return {r[0] for r in self.db.execute('SELECT marker FROM large_images WHERE chat=?',(i,))}
+
+    def has_large(self,i,body):
+        return self.db.execute('''SELECT a.* FROM large_images l JOIN assets a
+            ON a.chat=l.chat AND a.key=l.asset_key WHERE l.chat=? AND l.marker=?''',(i,body)).fetchone()
+
     def linked_media(self,i,body):
         key=marker_key(body)
         if key:
-            return self.db.execute('SELECT * FROM assets WHERE chat=? AND substr(key,1,12)=?',(i,key)).fetchone()
+            return self.has_large(i,body) or self.db.execute('SELECT * FROM assets WHERE chat=? AND substr(key,1,12)=?',(i,key)).fetchone()
     def report(self,i):
         c=self.chat(i)
         if c['cat']==CATS[-1]: return

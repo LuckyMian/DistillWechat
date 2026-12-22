@@ -1,6 +1,6 @@
 """Manual WeChat profiles. Visible chat titles cannot identify the signed-in user."""
 import sys
-from PySide6.QtCore import QTimer, QCoreApplication, QEvent
+from PySide6.QtCore import QTimer, QCoreApplication, QEvent, QSettings
 from PySide6.QtWidgets import QWidget, QInputDialog, QMessageBox
 
 NEW = '＋ 新建账号档案'
@@ -50,19 +50,38 @@ def choose(base, parent=None):
         return name, profile_path(base, name)
 
 
+def last_profile(base,settings):
+    known=profiles(base)
+    last=settings.value('lastProfile','')
+    if last in known: return last,known[last]
+    if not last and known:
+        # Older versions only recorded activity in each profile's database.
+        name=max(known,key=lambda n:(known[n]/'local.db').stat().st_mtime_ns)
+        return name,known[name]
+
+
 def run_profiles(qt, base, desk_factory):
-    selected = choose(base)
+    settings=QSettings(str(base/'DistillWechatAccounts'/'startup.ini'),QSettings.IniFormat)
+    selected = last_profile(base,settings) or choose(base)
     while selected:
         name, home = selected
         selected = None
         root = QWidget()
         desk = desk_factory(root, home)
+        settings.setValue('lastProfile',name)
+        settings.sync()
+        desk.restore_layout()
         root.setWindowTitle(f'DistillWechat · {name}')
         desk.account_button.setText(f'切换账号 · {name[:10]}' + ('…' if len(name)>10 else ''))
         desk.account_button.setToolTip(name)
         startup = QTimer(root)
         startup.setSingleShot(True)
-        startup.timeout.connect(lambda: desk.scan_list(startup=True))
+        def start():
+            if desk.running or desk.busy: return
+            try: desk.switch()
+            except Exception as exc:
+                desk.status('自动接管未启动，请检查微信后点击开始监控 · '+str(exc))
+        startup.timeout.connect(start)
 
         def switch():
             nonlocal selected
@@ -86,7 +105,8 @@ def run_profiles(qt, base, desk_factory):
             desk.generation += 1
             if desk.lease: desk.lease.close()
             if desk.capture: desk.capture.close()
-            desk.store.db.close()
+            try: desk.save_layout()
+            finally: desk.store.db.close()
             root.deleteLater()
             QCoreApplication.sendPostedEvents(root, QEvent.DeferredDelete)
             sys.excepthook = sys.__excepthook__

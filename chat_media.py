@@ -1,4 +1,4 @@
-"""Extract rendered chat media without clicking or opening WeChat attachments."""
+"""Extract rendered chat media and retain a stable thumbnail identity."""
 from dataclasses import dataclass
 from hashlib import sha256
 import re
@@ -9,6 +9,7 @@ class Clip:
     kind: str
     box: tuple
     data: bytes
+    large: bytes = b''
 
     @property
     def marker(self):
