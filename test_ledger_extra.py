@@ -16,6 +16,27 @@ class LedgerCaptureTests(unittest.TestCase):
     def collect(self,rows):
         return self.store.ingest(self.chat,rows,'窗口 OCR')
 
+    def test_ai_fragment_and_sidebar_in_any_order(self):
+        stamp='2026-12-22 18:01'
+        full='1 (本条由AI回复)'
+        fragment='(本条由AI回复)'
+        for reverse in (False,True):
+            self.chat=self.store.add('群'+str(reverse))
+            first,last=(full,fragment) if reverse else (fragment,full)
+            self.collect([('我',first,stamp)])
+            self.store.ingest(self.chat,'1（本条由AI回复）','列表摘要 · 采集时间',stamp=stamp+':47')
+            self.collect([('我',last,stamp)])
+            self.assertEqual([r['body'] for r in self.store.rows(self.chat)],[full])
+        self.assertEqual(self.store.scan_duplicates()[1:],(0,4))
+        self.collect([('我','2（本条由AI回复）',stamp)])
+        self.assertEqual(len(self.store.rows(self.chat)),3)
+
+    def test_ai_fragment_not_another_sender_or_group_time(self):
+        self.collect([('我','（本条由AI回复）','2026-12-22 18:01'),
+                      ('甲','1（本条由AI回复）','2026-12-22 18:01'),
+                      ('我','1（本条由AI回复）','2026-12-22 18:02')])
+        self.assertEqual(len(self.store.rows(self.chat)),3)
+
     def test_scan_button_covers_all_chats_and_protects_reviewed_messages(self):
         from app import Desk,QWidget,application
         qt=application()
@@ -26,6 +47,7 @@ class LedgerCaptureTests(unittest.TestCase):
         self.assertEqual(desk.dedup.text(),'一键去重')
         desk.work=lambda fn,finish,**kwargs:finish(fn())
         second=self.store.add('另一个群')
+        self.store.set('dedup','0')
         stamp='2026-12-21 14:30'
         for chat in (self.chat,second):
             self.store.ingest(chat,[('','请核对 两套方案',stamp),('小张','请核对两套方案',stamp)],'窗口 OCR')
@@ -46,6 +68,7 @@ class LedgerCaptureTests(unittest.TestCase):
         self.assertEqual(len(self.store.rows(self.chat)),2)
 
     def test_scan_mention_spacing_preview_and_recapture(self):
+        self.store.set('dedup','0')
         stamp='2026-12-22 15:58'
         self.collect([('甲','@小张 @Lin 新的建筑和景观模型',stamp),('甲','@小张@Lin新的建筑和景观模型',stamp),
                       ('乙','@小张UI做了吗',stamp),('乙','@小张\u2005UI做了吗',stamp)])
@@ -61,6 +84,7 @@ class LedgerCaptureTests(unittest.TestCase):
 
     def test_late_sidebar_preview_in_all_tasks(self):
         from task_filter import candidates
+        self.store.set('dedup','0')
         self.collect([('','方案提交了吗..','2026-12-22 11:04')])
         self.store.ingest(self.chat,'方案提交了吗','列表摘要 · 采集时间',stamp='2026-12-22 14:31:30')
         def tasks():
@@ -70,8 +94,8 @@ class LedgerCaptureTests(unittest.TestCase):
         self.assertEqual(tasks(),['方案提交了吗..'])
         self.assertEqual(self.store.scan_duplicates(),([self.chat],0,1))
         self.collect([('','方案提交了吗。','2026-12-22 13:04')])
-        self.assertEqual(self.store.scan_duplicates(),([],0,0))
         self.assertEqual(len(tasks()),3)
+        self.assertEqual(self.store.scan_duplicates(),([],0,0))
 
     def test_late_prefix_and_other_day_are_not_matches(self):
         self.collect([('甲','请确认设计文件版本','2026-12-22 11:04')])

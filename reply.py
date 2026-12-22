@@ -1,4 +1,4 @@
-"""Single-line replies through an exclusively leased WeChat window."""
+"""Confirmed single-line replies with a lease or interruptible window access."""
 import re
 import time
 
@@ -105,8 +105,7 @@ def type_text(driver, text):
 def send_reply(chat_id, text, chats, driver):
     """Return only after the editor clears. Never retry an uncertain click."""
     key = validate(chat_id,text,chats)
-    if driver.lease is None:
-        raise RuntimeError('请先开始监控')
+    driver.check()
     frame = driver.grab()
     layout = history.visible(frame,capture=True)
     if layout[1] != key:

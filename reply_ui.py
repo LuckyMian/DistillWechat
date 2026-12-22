@@ -157,9 +157,6 @@ class Composer:
         if key in self.ai_drafts:
             text = reply.ai_draft(text)
             self.edit.setText(text)
-        if not d.running or not d.lease:
-            d.status('请先开始监控或恢复接管，再发送微信回复')
-            return
         chats = [tuple(r) for r in d.store.db.execute('SELECT id,name,cat FROM chats')]
         try:
             reply.validate(key[0],text,chats)
@@ -170,7 +167,8 @@ class Composer:
         dialog = QMessageBox(d.root)
         dialog.setWindowTitle('发送到微信')
         dialog.setTextFormat(Qt.PlainText)
-        dialog.setText(f'确认发送给「{key[1]}」？\n\n{text}')
+        hint='' if lease else '无需接管，可能切换微信会话。确认后请暂时不要操作鼠标和键盘。\n'
+        dialog.setText(f'{hint}确认发送给「{key[1]}」？\n\n{text}')
         send = dialog.addButton('确认发送',QMessageBox.AcceptRole)
         cancel = dialog.addButton('取消',QMessageBox.RejectRole)
         dialog.setDefaultButton(cancel)
@@ -178,17 +176,20 @@ class Composer:
         if dialog.clickedButton()!=send:
             return
         self.pending = True
+        if lease is None:
+            d.link.reset()
         self.edit.setEnabled(False)
         self.submit.setEnabled(False)
         d.status('正在等待微信窗口并核对收件人…')
 
         def valid():
-            return d.running and d.generation==gen and self.current==key and d.lease is lease
+            return d.generation==gen and self.current==key and d.lease is lease and d.capture is session
 
         def run():
             try:
                 driver = history.Driver(valid)
                 driver.lease,driver.capture = lease,session
+                driver.operation='回复'
                 reply.send_reply(key[0],text,chats,driver)
             except RuntimeError as exc:
                 return str(exc)
@@ -217,6 +218,9 @@ class Composer:
                 QTimer.singleShot(100,d.root,start)
             else:
                 chats = [tuple(r) for r in d.store.db.execute('SELECT id,name,cat FROM chats')]
+                if not any((i,name)==key for i,name,_ in chats):
+                    finish('会话名称已变化，请重新确认收件人')
+                    return
                 d.work(run,finish)
                 d.status('正在核对微信标题和输入内容…')
         start()

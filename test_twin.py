@@ -434,6 +434,26 @@ class TwinTest(unittest.TestCase):
             composer.send()
             self.assertTrue(box.return_value.setText.call_args.args[0].endswith('手写'))
 
+    def test_confirm_without_taking_over_wechat(self):
+        d=self.d
+        d.work=lambda run,finish:finish(run())
+        with patch('reply_ui.QMessageBox') as box,patch('history_capture.Driver') as driver,patch(
+                'reply.send_reply') as send,patch.object(d,'lease_factory') as lease:
+            dialog=box.return_value
+            for running in (False,True):
+                d.running=running
+                d.composer.put_ai_draft('确认')
+                dialog.clickedButton.return_value=None
+                d.composer.send()
+                send.assert_not_called()
+                dialog.clickedButton.return_value=dialog.addButton.return_value
+                d.composer.send()
+                send.assert_called_once_with(self.i,'确认（本条由AI回复）',unittest.mock.ANY,driver.return_value)
+                self.assertIsNone(driver.return_value.lease)
+                self.assertFalse(d.composer.pending)
+                send.reset_mock()
+            lease.assert_not_called()
+
     def test_ignored_category_and_learning_off(self):
         self.s.ingest(self.i,[('甲','来了吗'),('我','在')],'窗口 OCR')
         self.t.learn.setChecked(False)

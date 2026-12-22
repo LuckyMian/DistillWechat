@@ -244,6 +244,8 @@ class Link(QObject):
 
     def poll(self):
         d=self.d
+        # A confirmed reply owns navigation until the final editor check.
+        if d.composer.pending: return
         if self.timer.interval()==16 and time.monotonic()>self.fast_until:
             self.timer.setInterval(160)
         if self.reading:

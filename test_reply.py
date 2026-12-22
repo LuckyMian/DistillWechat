@@ -55,8 +55,9 @@ class ReplyTest(unittest.TestCase):
         self.assertFalse(reply.draft_matches([(observed,.99,[])]*2, expected))
         self.assertFalse(reply.draft_matches([('编号Al',.99,[])], '编号AI'))
 
-    def exercise(self, readback='收到', final=None, changed=False):
+    def exercise(self, readback='收到', final=None, changed=False, unlocked=False):
         driver = self.driver = Mock()
+        if unlocked: driver.lease=None
         driver.grab.return_value = self.blank
         other = (self.layout[0],'另一群',*self.layout[2:])
         frames = [other,self.layout,self.layout,other if changed else self.layout,final or self.layout]
@@ -70,6 +71,15 @@ class ReplyTest(unittest.TestCase):
         self.exercise()
         self.assertEqual(self.driver.send.call_count,3)
         self.assertEqual(self.driver.send.call_args.args[1],(833,606))
+
+    def test_unlocked_send_and_interrupt(self):
+        self.exercise(unlocked=True)
+        self.assertEqual(self.driver.send.call_count,3)
+        driver=Mock(lease=None)
+        driver.check.side_effect=RuntimeError('已检测到操作')
+        with self.assertRaisesRegex(RuntimeError,'已检测到操作'):
+            reply.send_reply(1,'收到',self.chats,driver)
+        driver.send.assert_not_called()
 
     def test_offscreen_target_rechecked_before_typing(self):
         driver = Mock()

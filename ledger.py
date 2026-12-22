@@ -100,6 +100,9 @@ def preview_matches(preview,body,author,record,full):
     return close and body.endswith(('…','...')) and full.startswith(body.rstrip('.…'))
 
 
+AI_END=re.compile(r'[（(](本条(?:内容|消息)?由A[Il]回复|本条消息来自A[Il])[）)]$')
+
+
 def scan_matches(rows):
     """Rows are ordered by chat, then by evidence quality. Never merge across chats."""
     from itertools import groupby
@@ -107,9 +110,19 @@ def scan_matches(rows):
     for _,group in groupby(rows,key=lambda r:r['chat']):
         bodies=defaultdict(list)
         prefixes=defaultdict(list)
+        fragments=[]
+        complete=defaultdict(list)
         for row in group:
             text=capture_text(row['body'])
             if not text or row['seconds'] is None: continue
+            marker=AI_END.search(text)
+            if marker:
+                suffix='（'+marker[1].replace('Al','AI')+'）'
+                text=text[:marker.start()]+suffix
+                if not marker.start():
+                    if not row['protected'] and row['author'] in ('我','待核对'):
+                        fragments.append((row,suffix))
+                    continue
             if row['source'].startswith('列表摘要'):
                 author,sep,body=text.replace('：',':',1).partition(':')
                 if not sep: author,body='',text
@@ -133,6 +146,23 @@ def scan_matches(rows):
             else:
                 bucket.append(row)
                 prefixes[text[:6]].append((row,text))
+                if marker and row['author']=='我':
+                    complete[suffix].append(row)
+        # OCR can miss a short answer before the disclosure. Never guess a
+        # missing number from another message, or merge different real replies.
+        for row,suffix in fragments:
+            preview=row['source'].startswith('列表摘要')
+            if not preview and row['author']!='我': continue
+            candidates=[]
+            for p in complete[suffix]:
+                gap=abs(row['seconds']-p['seconds'])
+                if preview or row['undated'] or p['undated']:
+                    if gap>120: continue
+                elif gap: continue
+                if not preview and (row['key'] or '').partition(':')[2]!=(p['key'] or '').partition(':')[2]: continue
+                candidates.append(p)
+            if len(candidates)==1:
+                yield row['id'],candidates[0]['id']
 
 
 class Store:
@@ -216,18 +246,23 @@ class Store:
         return row[0] if row else default
     def set(self,k,v):
         with self.db: self.db.execute('INSERT OR REPLACE INTO prefs VALUES(?,?)',(k,v))
+    def _refresh_duplicates(self,chat=None):
+        where='' if chat is None else ' WHERE chat=?'
+        args=() if chat is None else (chat,)
+        self.db.execute('DELETE FROM scan_duplicates WHERE entry IN (SELECT id FROM entries'+where+')',args)
+        rows=self.db.execute("""SELECT *,unixepoch(stamp) seconds,source LIKE '%采集时间%' undated,
+            (done OR EXISTS(SELECT 1 FROM personal WHERE entry=e.id)) protected
+            FROM visible_entries e WHERE (source LIKE '窗口 OCR%' OR source LIKE '列表摘要%')"""
+            +(' AND chat=?' if chat is not None else '')+
+            " ORDER BY chat,source LIKE '列表摘要%',protected DESC,undated,author='待核对',id",args)
+        self.db.executemany('INSERT INTO scan_duplicates VALUES(?,?)',list(scan_matches(rows)))
+
     def scan_duplicates(self):
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             before=self.db.execute('SELECT count(*) FROM visible_entries').fetchone()[0]
             self.db.execute("INSERT OR REPLACE INTO prefs VALUES('dedup','1')")
-            self.db.execute('DELETE FROM scan_duplicates')
-            rows=self.db.execute("""SELECT *,unixepoch(stamp) seconds,source LIKE '%采集时间%' undated,
-                (done OR EXISTS(SELECT 1 FROM personal WHERE entry=e.id)) protected
-                FROM visible_entries e WHERE source LIKE '窗口 OCR%' OR source LIKE '列表摘要%'
-                ORDER BY chat,source LIKE '列表摘要%',protected DESC,undated,author='待核对',id""")
-            pairs=list(scan_matches(rows))
-            self.db.executemany('INSERT INTO scan_duplicates VALUES(?,?)',pairs)
+            self._refresh_duplicates()
             counts=self.db.execute('''SELECT chat,count(*) FROM (
                 SELECT * FROM duplicate_images UNION SELECT * FROM duplicate_text
                 UNION SELECT chat,id FROM entries JOIN scan_duplicates ON id=entry
@@ -357,6 +392,8 @@ class Store:
                     continue
                 n+=self.db.execute('INSERT OR IGNORE INTO entries(chat,stamp,author,body,tags,due,source,key) VALUES(?,?,?,?,?,?,?,?)',(i,t or now(),a or '待核对',line,tags,due,source if t else source+' · 采集时间',key)).rowcount
             if batch and n: self.order_batch(batch)
+            if n and (batch or source.startswith('列表摘要')) and self.pref('dedup','1')!='0':
+                self._refresh_duplicates(i)
         return n
     def files(self,i):
         return self.db.execute('SELECT * FROM assets WHERE chat=? ORDER BY id DESC',(i,)).fetchall()

@@ -53,6 +53,7 @@ class Driver:
         self.input=win32api.GetLastInputInfo()
         self.valid=valid
         self.automatic=automatic
+        self.operation='补采'
         self.capture=None
         self.lease=None
 
@@ -64,11 +65,11 @@ class Driver:
                 raise RuntimeError('微信接管已停止')
             return
         if not self.valid() or self.input!=win32api.GetLastInputInfo():
-            raise RuntimeError('已检测到操作或暂停，停止补采')
+            raise RuntimeError('已检测到操作或暂停，停止'+self.operation)
         if self.automatic and win32gui.GetForegroundWindow()!=self.target[0]:
             raise RuntimeError('微信不在前台，停止自动补采')
         if vision.find()!=self.target or not win32gui.IsWindowEnabled(self.target[0]):
-            raise RuntimeError('微信窗口状态变化，停止补采')
+            raise RuntimeError('微信窗口状态变化，停止'+self.operation)
 
     def grab(self):
         self.check()
