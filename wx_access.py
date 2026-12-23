@@ -1,6 +1,7 @@
 """Visible WeChat controls. No clipboard, database or global keyboard access."""
 from contextlib import contextmanager
 import re
+import time
 import vision
 
 
@@ -18,9 +19,81 @@ def find(root,aid):
     return ctl
 
 
-def title(root):
+def title_label(root):
     aid='content_view.top_content_view.title_h_view.left_v_view.left_content_v_view.left_ui_.big_title_line_h_view.current_chat_name_label'
-    return re.sub(r'\(\d+\)$','',vision.normalize(find(root,aid).Name))
+    return find(root,aid)
+
+
+def title(root):
+    return re.sub(r'\(\d+\)$','',vision.normalize(title_label(root).Name))
+
+
+def group_size(root,name):
+    label=title_label(root)
+    match=re.fullmatch(re.escape(name)+r'\s*[(（]([1-9]\d*)[)）]',label.GetParentControl().Name)
+    if label.Name!=name or not match:
+        raise RuntimeError('无法核实搜索后的群名和成员数')
+    return int(match[1])
+
+
+def group_result(rows,name):
+    section=''
+    matches=[]
+    for row in rows:
+        if row.ClassName=='mmui::XTableCell':
+            section=row.Name
+        elif row.ClassName=='mmui::SearchContentCellView' and section in ('群聊','最常使用','联系人'):
+            if vision.normalize(row.Name)==vision.normalize(name):
+                if section=='联系人': raise RuntimeError('存在同名联系人，已停止')
+                matches.append(row)
+    if len(matches)!=1 or matches[0].Name!=name or matches[0].AutomationId!='search_item_'+name:
+        raise RuntimeError('微信搜索未找到唯一同名群聊，请手动打开目标群')
+    return matches[0]
+
+
+def search_group(driver,name):
+    """Use only the owned WeChat search popup, never global input or Enter."""
+    import win32gui as gui, win32con as con
+    driver.check()
+    with controls() as root:
+        editor=root.EditControl(Name='搜索',ClassName='mmui::XValidatorTextEdit')
+        if not editor.Exists(.3,.05): raise RuntimeError('未找到微信搜索框')
+        value=editor.GetValuePattern()
+        if value.Value: raise RuntimeError('微信搜索框已有内容，请先清空')
+        driver.check()
+        editor.SetFocus()
+        time.sleep(.25)
+        driver.check()
+        if value.Value: raise RuntimeError('微信搜索框已有内容')
+        try:
+            value.SetValue(name)
+            time.sleep(.7)
+            popup=find(root,'search_list')
+            first=group_result(popup.GetChildren(),name).BoundingRectangle
+            time.sleep(.25)
+            row=group_result(popup.GetChildren(),name)
+            rect=row.BoundingRectangle
+            point=rect.xcenter(),rect.ycenter()
+            hwnd=gui.WindowFromPoint(point)
+            if (value.Value!=name or row.IsOffscreen or point!=(first.xcenter(),first.ycenter())
+                    or gui.GetWindow(hwnd,con.GW_OWNER)!=driver.target[0]
+                    or not any(x.ClassName=='mmui::SearchContentPopover' and x.NativeWindowHandle==hwnd
+                               for x in root.GetChildren())):
+                raise RuntimeError('微信搜索结果被遮挡或已变化')
+            x,y=gui.ScreenToClient(hwnd,point)
+            pos=x|(y<<16)
+            driver.check()
+            gui.PostMessage(hwnd,con.WM_MOUSEMOVE,0,pos)
+            gui.PostMessage(hwnd,con.WM_LBUTTONDOWN,con.MK_LBUTTON,pos)
+            gui.PostMessage(hwnd,con.WM_LBUTTONUP,0,pos)
+            time.sleep(.7)
+            driver.check()
+            if value.Value or root.Control(AutomationId='search_list').Exists(.1,.05):
+                raise RuntimeError('微信未打开目标群')
+            return group_size(root,name)
+        finally:
+            driver.check()
+            if value.Value==name: value.SetValue('')
 
 
 def sessions():
@@ -127,7 +200,7 @@ def send_brief(driver,chat_id,chats,text):
     if not text.strip() or len(text)>1800 or any(c!='\n' and not c.isprintable() for c in text):
         raise RuntimeError('请核对简报，正文限 1–1800 字，请移除特殊控制字符')
     group=any(i==chat_id and cat in (*PROJECTS,NOTICE,PERSONAL_GROUP) for i,_,cat in chats)
-    _send_multiline(driver,key,text,group)
+    _send_multiline(driver,key,text,group,next(n for i,n,_ in chats if i==chat_id))
 
 
 def publish(driver,chat_id,chats,text):
@@ -140,18 +213,24 @@ def publish(driver,chat_id,chats,text):
     if driver.lease is None or not text or len(text)>1800 or not all(
             re.fullmatch(r'[✅❌]\d+ [^@＠\r\n]+',line) for line in text.split('\n')):
         raise RuntimeError('未接管或清单格式异常')
-    _send_multiline(driver,key,text,project)
+    _send_multiline(driver,key,text,project,next(n for i,n,_ in chats if i==chat_id))
 
 
-def _send_multiline(driver,key,text,project):
+def _send_multiline(driver,key,text,project,name):
     import history_capture as history
     import reply
     import autochat
-    if sessions().count(key)!=1:
+    names=sessions()
+    size=None
+    if project and key not in names:
+        size=search_group(driver,name)
+        names=sessions()
+    if names.count(key)!=1:
         raise RuntimeError('目标不在可见会话列表或群名不唯一')
     frame=driver.grab()
     layout=history.visible(frame)
     if layout[1]!=key:
+        if size is not None: raise RuntimeError('搜索后群标题不匹配')
         point=history.point((expand(layout[0],sessions()),*layout[1:]),key)
         if not point: raise RuntimeError('未能唯一定位会话')
         driver.send(frame,point)
@@ -160,6 +239,10 @@ def _send_multiline(driver,key,text,project):
     if project and autochat.is_group_frame(frame) is not True:
         raise RuntimeError('未核实群成员数，已停止')
     reply.inspect_editor(frame,layout,key)
+    if size is not None:
+        with controls() as root:
+            if group_size(root,name)!=size or sessions().count(key)!=1:
+                raise RuntimeError('目标群或成员数变化，已停止')
     write_list(driver,key,text)
     frame=driver.grab()
     layout=history.visible(frame)
@@ -172,6 +255,8 @@ def _send_multiline(driver,key,text,project):
         value=editor.GetValuePattern()
         prior=messages(key).count(text)
         button=reply.send_button(frame,layout[4])
+        if size is not None and group_size(root,name)!=size:
+            raise RuntimeError('群成员数变化，请检查草稿')
         if value.Value.replace('\r\n','\n')!=text or title(root)!=key:
             raise RuntimeError('正文或会话变化')
         try:

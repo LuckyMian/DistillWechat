@@ -45,7 +45,7 @@ class ChecklistDelivery(unittest.TestCase):
                 wx_access.publish(driver,self.i,chats,'❌1 按钮换成蓝色')
             driver.grab.assert_not_called()
 
-    def simulate(self,after,fail=False,brief=False):
+    def simulate(self,after,fail=False,brief=False,session_reads=None):
         import history_capture as h
         self.driver=driver=Mock()
         expected='【当日简报】\n已完成设计' if brief else '✅1 放大标题\n❌2 按钮换成蓝色'
@@ -60,7 +60,7 @@ class ChecklistDelivery(unittest.TestCase):
             value.Value=''
             if fail: raise RuntimeError('操作中断')
         driver.send.side_effect=click
-        with patch.object(wx_access,'sessions',return_value=[self.name]), \
+        with patch.object(wx_access,'sessions',return_value=[self.name],side_effect=session_reads), \
              patch.object(wx_access,'controls',side_effect=lambda:nullcontext(root)), \
              patch.object(wx_access,'title',return_value=self.name), \
              patch.object(wx_access,'messages',return_value=[]), \
@@ -70,6 +70,50 @@ class ChecklistDelivery(unittest.TestCase):
             deliver=wx_access.send_brief if brief else wx_access.publish
             deliver(driver,self.i,self.chats,expected)
         value.SetValue.assert_called_once_with(expected)
+
+    def test_search_sections_and_exact_identity(self):
+        header=lambda s: Mock(ClassName='mmui::XTableCell',Name=s)
+        item=lambda s: Mock(ClassName='mmui::SearchContentCellView',Name=s,AutomationId='search_item_'+s)
+        target=item(self.name)
+        for section in ('群聊','最常使用'):
+            rows=[header(section),target,header('搜索网络结果'),header(self.name)]
+            self.assertIs(wx_access.group_result(rows,self.name),target)
+        for rows in ([header('联系人'),target],[header('聊天记录'),target],
+                     [header('群聊'),target,target],[header('群聊'),item(self.name+'二')],
+                     [header('群聊'),target,header('联系人'),target]):
+            with self.assertRaises(RuntimeError):
+                wx_access.group_result(rows,self.name)
+
+    def test_search_delivery_and_changed_members(self):
+        for brief in (True,False):
+            with patch('wx_access.search_group',return_value=8) as search, \
+                 patch('wx_access.group_size',return_value=8):
+                self.simulate(self.name,brief=brief,session_reads=[[]]+[[self.name]]*3)
+                search.assert_called_once_with(self.driver,self.name)
+                self.driver.send.assert_called_once()
+        with patch('wx_access.search_group',return_value=8), \
+             patch('wx_access.group_size',side_effect=[8,9]):
+            with self.assertRaisesRegex(RuntimeError,'成员数变化'):
+                self.simulate(self.name,session_reads=[[]]+[[self.name]]*3)
+            self.driver.send.assert_not_called()
+
+    def test_no_search_on_duplicates_or_missing_private_chat(self):
+        with patch('wx_access.search_group') as search:
+            with self.assertRaises(RuntimeError):
+                self.simulate(self.name,session_reads=[[self.name]*2])
+            with patch('wx_access.sessions',return_value=[]),self.assertRaises(RuntimeError):
+                wx_access.send_brief(Mock(),self.i,[(self.i,'甲','普通私聊')],'简报')
+            search.assert_not_called()
+
+    def test_member_header(self):
+        with patch('wx_access.title_label') as label:
+            label.return_value.Name=self.name
+            parent=label.return_value.GetParentControl.return_value
+            parent.Name=self.name+'(8)'
+            self.assertEqual(wx_access.group_size(None,self.name),8)
+            for parent.Name in (self.name,self.name+'(0)','其他群(8)'):
+                with self.assertRaises(RuntimeError):
+                    wx_access.group_size(None,self.name)
 
     def test_verified_multiline(self):
         self.simulate(self.name)
