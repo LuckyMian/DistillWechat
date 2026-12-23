@@ -200,6 +200,7 @@ class Composer:
             self.pending = False
             if not error:
                 d.twin.sent(key[0],text)
+                if hasattr(d,'record_sent'): d.record_sent(key[0],text)
                 self.drafts.pop(key,None)
                 self.ai_drafts.discard(key)
                 if self.current==key:

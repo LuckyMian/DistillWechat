@@ -199,7 +199,7 @@ def is_counter(text):
 
 
 def bubble_boxes(area,scale):
-    """Find flat chat bubbles against the local gutter, in physical pixels."""
+    """Find flat chat bubbles and cards against the local gutter, in physical pixels."""
     import cv2, numpy as np
     height,width=area.shape[:2]
     if width<160*scale or height<15*scale: return []
@@ -210,14 +210,38 @@ def bubble_boxes(area,scale):
     neutral=cv2.inRange(hsv,(0,0,0),(180,32,255))
     neutral[cv2.absdiff(hsv[:,:,2],bg)<9]=0
     boxes=[]
-    for mask,mine in ((own,True),(neutral,False)):
+    def avatar_std(y,left_side):
+        y1,y2=max(0,y),min(height,y+round(36*scale))
+        if left_side:
+            patch=pixels[y1:y2,round(12*scale):round(48*scale)]
+        else:
+            patch=pixels[y1:y2,max(0,width-round(48*scale)):max(0,width-round(12*scale))]
+        return float(np.std(patch)) if patch.size else 0.0
+    for mask,green in ((own,True),(neutral,False)):
         contours,_=cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
         for contour in contours:
             x,y,w,h=cv2.boundingRect(contour)
-            gap=width-x-w if mine else x
-            if not 45*scale<=gap<=85*scale or min(w,h)<18*scale: continue
-            if w>width*.85 or cv2.contourArea(contour)<.72*w*h: continue
-            if cv2.countNonZero(mask[y:y+h,x:x+w])<.52*w*h: continue
+            if min(w,h)<18*scale or w>width*.85: continue
+            area_ratio=cv2.contourArea(contour)/(w*h)
+            if area_ratio<.72: continue
+            fill_ratio=cv2.countNonZero(mask[y:y+h,x:x+w])/(w*h)
+            card=not green and w>=120*scale and h>=50*scale and area_ratio>=.85
+            if fill_ratio<(.38 if card else .52): continue
+            left_gap,right_gap=x,width-x-w
+            if green:
+                if not 45*scale<=right_gap<=85*scale: continue
+                mine=True
+            else:
+                left_ok=45*scale<=left_gap<=85*scale
+                right_ok=45*scale<=right_gap<=85*scale
+                if left_ok and not right_ok: mine=False
+                elif right_ok and not left_ok: mine=True
+                elif left_ok and right_ok:
+                    mine=avatar_std(y,False)>avatar_std(y,True)+5
+                else: continue
+                if any(bx[4] and max(0,min(x+w,bx[2])-max(x,bx[0]))*max(0,min(y+h,bx[3])-max(y,bx[1]))>.5*w*h
+                       for bx in boxes):
+                    continue
             boxes.append((x,y,x+w,y+h,mine))
     return boxes
 
@@ -288,7 +312,7 @@ def bubble_rows(area,scale,reference=None,notices=None,media=()):
         words,_=engine().text_rec(crops,False)
         for box,(text,score,*_) in zip(small,words):
             x,y,r,b,_=box
-            if score>=.88 and re.fullmatch(r'[0-9一-龥]{1,2}',text.strip()):
+            if score>=.88 and re.fullmatch(r'[0-9A-Za-z一-龥]{1,2}',text.strip()):
                 rows.append((y/scale,x/scale,r/scale,b/scale,text.strip(),box))
     lines=[]
     for y,x,r,b,text,bubble in sorted(rows):
@@ -309,9 +333,17 @@ def bubble_rows(area,scale,reference=None,notices=None,media=()):
     speaker=''
     last_bottom=last_left=-100
     last_box=None
+    width_l=area.shape[1]/scale
     for y,x,r,b,parts,box in lines:
         if isinstance(parts,str):
-            result.append((speaker if x<area.shape[1]/(2*scale) and 0<=y-last_bottom<=30 else '',parts))
+            right_gap=width_l-r
+            if 45<=right_gap<=95 and x>85 and x>right_gap+15:
+                who='我'
+            elif x<width_l/2 and 0<=y-last_bottom<=30:
+                who=speaker
+            else:
+                who=''
+            result.append((who,parts))
             stamped.append(stamp)
             speaker=''
             last_bottom=-100
@@ -346,16 +378,21 @@ def bubble_rows(area,scale,reference=None,notices=None,media=()):
             last_bottom=b
             last_left=x
             continue
+        right_aligned=x>=95 and 48<=width_l-r<=95 and (x+r)/2>width_l/2+20
         before=len(result)
         if speaker:
             if 68<=x<=86 and 0<=y-last_bottom<=25:
                 result.append((speaker,text))
+            elif right_aligned:
+                result.append(('我',text))
             elif x>=70:
                 result.append(('',text))
             speaker=''
         elif result and 0<=y-last_bottom<9 and abs(x-last_left)<6:
             who,previous=result[-1]
             result[-1]=(who,previous+text)
+        elif right_aligned:
+            result.append(('我',text))
         else:
             result.append(('',text))
         if len(result)>before: stamped.append(stamp)

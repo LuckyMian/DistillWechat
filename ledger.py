@@ -205,7 +205,9 @@ class Store:
           AND EXISTS (
             SELECT 1 FROM entries p WHERE p.chat=e.chat AND p.body=e.body
               AND p.id<>e.id AND p.source LIKE '窗口 OCR%'
-              AND (e.author=p.author OR (e.author='待核对' AND p.author NOT IN ('待核对','我')))
+              AND (e.author=p.author
+                   OR (e.author='待核对' AND p.author NOT IN ('待核对','我'))
+                   OR (e.source LIKE '列表摘要%' AND e.author='待核对' AND p.author='我'))
               AND (e.source LIKE '列表摘要%' OR
                    coalesce(substr(e.key,nullif(instr(e.key,':'),0)),'')=
                    coalesce(substr(p.key,nullif(instr(p.key,':'),0)),''))

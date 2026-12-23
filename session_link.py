@@ -286,8 +286,9 @@ class Link(QObject):
         moved=page!=self.page
         changed=selected and selected!=self.active
         if selected and (changed or (position is not None and position!=self.position)):
-            # Coalesce scroll updates while OCR is busy. The next tick reads the latest page.
-            d.next=0
+            # Coalesce scroll and outgoing-message updates while OCR is busy.
+            if hasattr(d,'nudge'): d.nudge()
+            else: d.next=0
         self.position=position
         self.fraction=fraction
         if selected: self.active=selected

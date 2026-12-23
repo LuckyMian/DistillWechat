@@ -359,10 +359,12 @@ class Boards:
                 driver=history_capture.Driver(lambda:d.generation==gen and self.epoch==epoch and d.lease is lease)
                 driver.lease,driver.capture=lease,session
                 wx_access.publish(driver,i,chats,text)
-                return '已点击发送并核对输入框，未确认对方收到'
-            except RuntimeError as exc: return str(exc)
-            except Exception: return '微信操作中断，请检查草稿和发送记录'
-        def finish(msg):
+                return None,'已点击发送并核对输入框，未确认对方收到'
+            except RuntimeError as exc: return str(exc),str(exc)
+            except Exception: return '微信操作中断','微信操作中断，请检查草稿和发送记录'
+        def finish(result):
+            error,msg=result
+            if not error and hasattr(d,'record_sent'): d.record_sent(i,text)
             if finished: finished()
             self.note.setText(msg)
             d.status(msg)

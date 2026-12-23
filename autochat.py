@@ -284,15 +284,26 @@ def sync(store,names,title=''):
 
 
 class NewMessages:
-    """Queue rising unread indicators and changed previews once per visible chat."""
+    """Queue rising unread indicators, changed previews, and newly active chats."""
     def __init__(self):
         self.last={}
         self.pending={}
+        self.order=[]
+        self.seen=False
 
-    def update(self,names,title,chats,previews,unread):
+    def update(self,names,title,chats,previews,unread,fresh=()):
         from history_capture import SYSTEM
         snippets={vision.normalize(name):text for _,name,_,text in previews}
         marked={vision.normalize(name) for _,name in unread}
+        visible=[vision.normalize(n) for n in names]
+        fresh=set(fresh)
+        risen=set()
+        if self.seen and self.order:
+            prior={k:pos for pos,k in enumerate(self.order)}
+            for pos,k in enumerate(visible):
+                if k not in prior: continue
+                if any(prior[k]>prior[other] for other in visible[pos+1:] if other in prior):
+                    risen.add(k)
         active=resolve(names,title,chats)
         ids={i:cat for i,_,cat in chats if cat!='不监控'}
         if active:
@@ -307,11 +318,16 @@ class NewMessages:
             old=self.last.get(i)
             text=snippets.get(key,'')
             red=key in marked or bool(re.match(r'^[\[【]\s*\d+\+?条[\]】]',text))
-            if (red and (not old or not old[0])) or (old and text and old[1]!=text):
+            changed=bool(old and text and old[1]!=text)
+            surfaced=self.seen and (i in fresh or key in risen)
+            if (red and (not old or not old[0])) or changed or surfaced:
                 self.pending[i]=key
             self.last[i]=(red,text or (old[1] if old else ''))
+        if visible:
+            self.order=list(dict.fromkeys(visible))
+            self.seen=True
         for i,name in list(self.pending.items()):
-            if i not in ids or name not in [vision.normalize(n) for n in names]:
+            if i not in ids or name not in visible:
                 self.pending.pop(i,None)
         if not self.pending: return None
         i=min(self.pending,key=lambda i: ids[i]!='重要私聊')

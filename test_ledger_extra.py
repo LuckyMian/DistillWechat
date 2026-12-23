@@ -175,3 +175,30 @@ class LedgerCaptureTests(unittest.TestCase):
         rows=[('小张','请 确认')]
         merge_page(rows,[('小张','请确认')])
         self.assertEqual(len(rows),2)
+
+    def test_own_short_preview_folds_against_ocr(self):
+        stamp='2026-12-23 10:15'
+        self.collect([('我','好的',stamp)])
+        self.store.ingest(self.chat,'好的','列表摘要 · 采集时间',stamp=stamp+':20')
+        self.assertEqual([(r['author'],r['body']) for r in self.store.rows(self.chat)],[('我','好的')])
+        # An OCR bubble from the other speaker in a private chat stays distinct.
+        self.collect([('','好的',stamp)])
+        self.assertEqual(len(self.store.rows(self.chat)),2)
+
+    def test_record_sent_upgrades_on_later_ocr(self):
+        from app import Desk,QWidget,application
+        qt=application()
+        root=QWidget()
+        desk=Desk(root,self.store.home)
+        self.addCleanup(desk.store.db.close)
+        self.addCleanup(root.close)
+        desk.current=self.chat
+        self.assertEqual(desk.record_sent(self.chat,'已发你邮箱'),1)
+        rows=desk.store.rows(self.chat)
+        self.assertEqual([(r['author'],r['body']) for r in rows],[('我','已发你邮箱')])
+        self.assertIn('采集时间',rows[0]['source'])
+        # Later OCR with WeChat timestamp upgrades in place without duplicating.
+        self.assertEqual(desk.store.ingest(self.chat,[('我','已发你邮箱','2026-12-23 11:20')],'窗口 OCR'),1)
+        rows=desk.store.rows(self.chat)
+        self.assertEqual([(r['author'],r['body'],r['stamp']) for r in rows],
+                         [('我','已发你邮箱','2026-12-23 11:20')])

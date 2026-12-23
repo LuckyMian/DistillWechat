@@ -64,10 +64,14 @@ class Desk:
         from memory_ui import Twin
         self.twin=Twin(self)
         self.thumbnails={}
+        self._nudged=False
+        self.tick_timer=QTimer(root)
+        self.tick_timer.setInterval(600)
+        self.tick_timer.timeout.connect(self.tick)
         self.refresh()
         self.status('监控时可双向联动会话。选择聊天可能标为已读。')
         QTimer.singleShot(100,root,self.pump)
-        QTimer.singleShot(500,root,self.tick)
+        QTimer.singleShot(500,root,self._start_ticks)
 
     def scan_duplicates(self):
         self.dedup.setEnabled(False)
@@ -824,8 +828,31 @@ class Desk:
         self.status('正在读取更早消息…' if browse else '正在切换并读取新消息' if newest else f'正在补采「{name}」历史消息')
         self.work(run,finish,quiet=True)
 
+    def _start_ticks(self):
+        self.tick_timer.start()
+        self.tick()
+
+    def nudge(self):
+        self.next=0
+        if self.running and self.capture is not None and not self.busy and not self._nudged:
+            self._nudged=True
+            QTimer.singleShot(60,self.root,self._run_nudge)
+
+    def _run_nudge(self):
+        self._nudged=False
+        self.tick()
+
+    def record_sent(self,chat_id,text):
+        text=text.strip()
+        if not text or not self.store.chat(chat_id): return 0
+        count=self.store.ingest(chat_id,[('我',text)],'窗口 OCR')
+        if count:
+            self.store.report(chat_id)
+            if chat_id==self.current: self.details()
+            self.twin.observe(chat_id)
+        return count
+
     def tick(self):
-        QTimer.singleShot(600,self.root,self.tick)
         if self.running and self.lease and not self.lease.pulse():
             self.switch()
             self.status('微信窗口已变化或接管失效，监控已暂停')
@@ -947,13 +974,17 @@ class Desk:
             if added:
                 msg=f'新增或补全 {added} 个会话 · 下一轮自动匹配'
             summaries=0
+            fresh=set()
             for i,name,badge,body in previews:
                 i=i or index.get(vision.normalize(name))
                 if not i or vision.is_counter(body): continue
                 source='列表摘要 · 未读标记' if badge else '列表摘要'
+                before=self.store.db.execute('SELECT count(*) FROM visible_entries WHERE chat=?',(i,)).fetchone()[0]
                 if self.store.ingest(i,body,source):
                     summaries+=1
                     copied.add(i)
+                    after=self.store.db.execute('SELECT count(*) FROM visible_entries WHERE chat=?',(i,)).fetchone()[0]
+                    if after>before: fresh.add(i)
             if self.generation==gen and result:
                 i,text,pics=result
                 count,n=self.store.store_capture(i,text,pics,bool(model and self.store.chat(i)['cat'] in PROJECTS))
@@ -976,7 +1007,7 @@ class Desk:
                 self.last_monitor_status=summary
             if discover and self.lease and names and not self.requested:
                 known=[tuple(r) for r in self.store.db.execute('SELECT id,name,cat FROM chats')]
-                incoming=self.incoming.update(names,title,known,previews,unread)
+                incoming=self.incoming.update(names,title,known,previews,unread,fresh=fresh)
                 notice=(result[0],notices[-1]) if notices and result else None
                 if incoming: self.backfill(incoming[0],True,newest=True)
                 elif notice and notice!=self.latest_notice:

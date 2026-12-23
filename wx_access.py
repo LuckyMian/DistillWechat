@@ -162,19 +162,36 @@ def restore_quotes(rows,texts):
                 # Two revisions may differ only in emoji. Either way this is
                 # an outgoing list and must not re-enter the model.
                 rows[i]=(row[0],echoes[0] if len(echoes)==1 else '【修改清单】'+row[1],*row[2:])
-        elif '@' in key:
+                continue
+        if '@' in key:
             matches=[t for t in texts if canonical(t)==key]
             if len(matches)==1:
                 rows[i]=(row[0],matches[0],*row[2:])
     # Restore embedded replies only when the parent text matches a unique bubble.
+    drop=set()
     for text in texts:
-        parts=re.split(r'\s*引用\s+.+?\s+的消息\s*[:：]\s*',text,maxsplit=1)
-        if len(parts)!=2 or not all(parts): continue
-        prefix=vision.normalize(parts[0])
-        matches=[i for i,r in enumerate(rows) if vision.normalize(r[1])==prefix]
+        match=re.search(r'\s*引用\s+(.+?)\s+的消息\s*[:：]\s*',text)
+        if not match: continue
+        head,quoted=text[:match.start()],text[match.end():]
+        if not head or not quoted: continue
+        prefix=vision.normalize(head)
+        matches=[i for i,r in enumerate(rows) if i not in drop and vision.normalize(r[1])==prefix]
         if len(matches)!=1 or sum(vision.normalize(t).startswith(prefix) for t in texts)!=1: continue
         i=matches[0]
         rows[i]=(rows[i][0],text,*rows[i][2:])
+        if i+1<len(rows) and (i+1) not in drop:
+            nxt=rows[i+1]
+            if nxt[0] in ('',rows[i][0]) and (len(nxt)<3 or len(rows[i])<3 or nxt[2]==rows[i][2]):
+                actual=vision.normalize(nxt[1]).replace('：',':')
+                expected=vision.normalize(f'{match[1]}:{quoted}').replace('：',':')
+                bare=vision.normalize(quoted).replace('：',':')
+                trimmed=re.sub(r'(?:…|\.{2,})$','',actual)
+                if actual in (expected,bare) or (
+                        actual!=trimmed and len(trimmed)>=4
+                        and (expected.startswith(trimmed) or bare.startswith(trimmed))):
+                    drop.add(i+1)
+    if drop:
+        rows[:]=[r for idx,r in enumerate(rows) if idx not in drop]
     return rows
 
 

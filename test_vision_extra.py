@@ -39,3 +39,38 @@ class VisionExtra(unittest.TestCase):
              patch('vision.recognize',return_value=[token('好',76,60)]):
             self.assertTrue(vision.debug_frame(frame).any())
             self.assertFalse(frame.any())
+
+    def test_own_cards_images_unboxed_and_short(self):
+        from chat_media import Clip
+        for bg,card,green in [(245,255,(105,235,150)),(17,44,(50,160,60))]:
+            img=np.full((420,560,3),bg,np.uint8)
+            # Right-side neutral file card with colorful icon inside
+            img[20:100,280:500]=card
+            img[35:85,435:485]=(30,60,220)
+            # Small right-side green bubble for short "ok"
+            img[120:156,456:500]=green
+            # Left-side avatar & nickname above left image
+            img[175:195,18:44]=130
+            left_clip=Clip('图片',(60,200,220,300),b'left-img')
+            right_clip=Clip('图片',(340,200,500,300),b'right-img')
+            tokens=[
+                token('方案终稿.pdf',292,34),
+                token('2.4M',292,66),
+                token('小林',58,176),
+                # Unboxed right-aligned multiline text
+                ('已发群里',.96,[(410,325),(488,325),(488,339),(410,339)]),
+                ('请查收',.96,[(410,344),(466,344),(466,358),(410,358)]),
+                # Centered system notice (should remain unattributed)
+                ('撤回了一条消息',.96,[(230,380),(330,380),(330,394),(230,394)]),
+            ]
+            with patch('vision.recognize',return_value=tokens), patch('vision.engine') as engine:
+                engine.return_value.text_rec.return_value=([('ok',.95)],0)
+                rows=vision.bubble_rows(img,1,media=[left_clip,right_clip])
+            self.assertEqual(rows,[
+                ('我','方案终稿.pdf2.4M'),
+                ('我','ok'),
+                ('小林',left_clip.marker),
+                ('我',right_clip.marker),
+                ('我','已发群里请查收'),
+                ('','撤回了一条消息'),
+            ])

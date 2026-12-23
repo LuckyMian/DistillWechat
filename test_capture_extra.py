@@ -168,3 +168,34 @@ class CaptureExtra(unittest.TestCase):
                              ('项目2026',False),('项目(3)组',False),('项目(38)',True)]:
             with patch.object(autochat,'_raw_active',return_value=(raw,(1,2,3,4))):
                 self.assertIs(autochat.is_group_frame(frame),expected)
+
+    def test_restore_own_quotes_and_mentions(self):
+        import wx_access
+        rows=[('我','@小林明天确认'),('我','好的'),('我','小林：请发一版…'),('小林','收到')]
+        texts=['@小林 明天确认','好的 引用 小林 的消息 : 请发一版最终设计图','收到']
+        wx_access.restore_quotes(rows,texts)
+        self.assertEqual(rows,[
+            ('我','@小林 明天确认'),
+            ('我','好的 引用 小林 的消息 : 请发一版最终设计图'),
+            ('小林','收到'),
+        ])
+
+    def test_incoming_tracks_switch_away_and_mobile_sent(self):
+        import autochat
+        q=autochat.NewMessages()
+        chats=[(1,'项目甲','项目群'),(2,'小林','重要私聊'),(3,'老友','普通私聊')]
+        # Baseline scan ignores existing previews even if fresh.
+        self.assertIsNone(q.update(['项目甲','小林'],'项目甲',chats,
+                                   [(2,'小林',False,'旧消息')],[],fresh={2}))
+        # Switch away from 项目甲 before OCR captured own message -> fresh queues 项目甲.
+        self.assertEqual(q.update(['项目甲','小林'],'小林',chats,
+                                  [(1,'项目甲',False,'刚发的消息')],[],fresh={1}),
+                         (1,'项目甲'))
+        # Mobile send to previously off-screen chat 老友 -> fresh queues 老友.
+        self.assertEqual(q.update(['老友','项目甲','小林'],'小林',chats,
+                                  [(3,'老友',False,'手机刚发'),(1,'项目甲',False,'刚发的消息')],[],fresh={3}),
+                         (3,'老友'))
+        # Mobile send of identical short preview bumps 项目甲 above 老友 -> risen queues 项目甲.
+        self.assertEqual(q.update(['项目甲','老友','小林'],'小林',chats,
+                                  [(1,'项目甲',False,'刚发的消息'),(3,'老友',False,'手机刚发')],[]),
+                         (1,'项目甲'))

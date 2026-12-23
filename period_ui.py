@@ -184,6 +184,7 @@ def choose(d,changes=False):
             except Exception: return '微信操作中断，请核对草稿和发送记录'
         def finish(error):
             d.brief_pending=False
+            if not error and hasattr(d,'record_sent'): d.record_sent(key,body)
             message=error or f'已点击发送给「{name}」，未确认送达'
             d.status(message)
             if stop.is_set(): return
