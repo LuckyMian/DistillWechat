@@ -3,6 +3,7 @@ import json
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from PySide6.QtWidgets import QWidget
 
@@ -68,12 +69,26 @@ class DaFeiYuTests(unittest.TestCase):
                 'reply': '收到！下周一建发房产一把手来看沙盘，要不要我帮你列个准备清单？',
                 'new_memories': [{'topic': '台州项目', 'content': '下周一建发房产一把手来看沙盘'}],
                 'follow_up_hint': '周日提醒用户核对台州项目沙盘准备情况',
+                'send_action': {'chat_name': '', 'message': ''},
             }, ensure_ascii=False)
 
-        reply, mems, hint = dafeiyu.chat(fake_chat_ask, ctx, '大肥鱼，帮我记一下下周一沙盘的事')
-        self.assertIn('沙盘', reply)
+        reply_text, mems, hint, action = dafeiyu.chat(fake_chat_ask, ctx, '大肥鱼，帮我记一下下周一沙盘的事')
+        self.assertIn('沙盘', reply_text)
         self.assertEqual(len(mems), 1)
         self.assertIn('周日', hint)
+        self.assertIsNone(action)
+
+        def fake_send_ask(prompt, schema):
+            return json.dumps({
+                'reply': '好的，我帮你给项目群发一句确认。',
+                'new_memories': [],
+                'follow_up_hint': '',
+                'send_action': {'chat_name': '项目群', 'message': '收到，下周一沙盘我来盯'},
+            }, ensure_ascii=False)
+
+        _, _, _, action = dafeiyu.chat(fake_send_ask, ctx, '帮我给项目群回一句：收到，下周一沙盘我来盯')
+        self.assertEqual(action, {'chat_name': '项目群', 'message': '收到，下周一沙盘我来盯'})
+        self.assertEqual(dafeiyu.resolve_chat(self.store, '项目'), (cid, '项目群'))
 
         def fake_proactive_ask(prompt, schema):
             return json.dumps({
@@ -104,6 +119,18 @@ class DaFeiYuTests(unittest.TestCase):
             win = desk.dafeiyu.open()
             qt.processEvents()
             self.assertTrue(win.isVisible())
+            win.show_send_card('测试会话', '收到，马上处理')
+            qt.processEvents()
+            self.assertTrue(win.send_card.container.isVisible())
+            self.assertEqual(win.send_target.currentText(), '测试会话')
+            with patch('dafeiyu_ui.history.Driver'), patch('dafeiyu_ui.reply.send_reply') as send_reply:
+                desk.work = lambda fn, done, quiet=False: done(fn())
+                win.confirm_send_wechat()
+                qt.processEvents()
+                send_reply.assert_called_once()
+                self.assertEqual(send_reply.call_args.args[:2], (cid, '收到，马上处理'))
+                self.assertFalse(win.send_card.container.isVisible())
+                self.assertIn('已通过微信发送', dafeiyu.load_messages(desk.store)[-1]['text'])
             win.close()
         finally:
             desk.dafeiyu.toast.close()

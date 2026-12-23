@@ -8,11 +8,13 @@ import time
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout, QInputDialog,
-    QLabel, QPlainTextEdit, QPushButton, QSplitter, QTextBrowser, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QTextBrowser,
+    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 import dafeiyu
+import history_capture as history
+import reply
 import task_boards
 import task_filter
 from desktop import button, confirm, dialog, label, panel
@@ -155,6 +157,30 @@ class DaFeiYuWindow(QDialog):
         self.splitter.addWidget(self.memory_panel.container)
         self.memory_panel.container.hide()
 
+        # Pending WeChat send card (shown when DaFeiYu prepares a WeChat message)
+        self.send_card = panel(root, card=True, margin=10)
+        self.send_card.container.setStyleSheet(
+            'QWidget#card {background:#162834; border:1px solid #3c8c7c; border-radius:10px}'
+        )
+        card_top = panel(self.send_card, True)
+        label(card_top, '📤 待发送微信消息', 'heading')
+        card_top.addStretch()
+        self.send_ai_suffix = QCheckBox('附加「（本条由AI回复）」')
+        card_top.addWidget(self.send_ai_suffix)
+        card_target = panel(self.send_card, True)
+        label(card_target, '发给')
+        self.send_target = QComboBox()
+        card_target.addWidget(self.send_target, 1)
+        self.send_text = QLineEdit()
+        self.send_text.setMaxLength(80)
+        self.send_text.setPlaceholderText('单行微信正文（1–80 字）')
+        self.send_card.addWidget(self.send_text)
+        card_bar = panel(self.send_card, True)
+        self.send_hint = label(card_bar, '确认后将通过本机微信自动定位会话并发送', stretch=1)
+        button(card_bar, '取消', self.hide_send_card)
+        self.send_confirm_btn = button(card_bar, '立即发送到微信', self.confirm_send_wechat, True)
+        self.send_card.container.hide()
+
         # Input area
         input_row = panel(root, True)
         self.editor = ChatInput()
@@ -165,7 +191,7 @@ class DaFeiYuWindow(QDialog):
         self.send_btn = button(input_row, '发送', self.send, True)
         self.send_btn.setFixedHeight(78)
 
-        self.status_line = label(root, 'DeepSeek 驱动 · 结合近期微信动态与长期记忆')
+        self.status_line = label(root, 'DeepSeek 驱动 · 支持共享长期记忆与通过微信机器人发消息')
         self.status_line.setWordWrap(True)
         self.refresh()
 
@@ -242,10 +268,44 @@ class DaFeiYuWindow(QDialog):
     def set_busy(self, busy, note=''):
         self.send_btn.setEnabled(not busy)
         self.poke_btn.setEnabled(not busy)
+        self.send_confirm_btn.setEnabled(not busy and not self.controller.sending)
         if note:
             self.subtitle.setText(note)
         else:
             self.subtitle.setText('正在输入…' if busy else '在线 · 你的私人 AI 伙伴与助手')
+
+    def show_send_card(self, chat_name, message, hint=''):
+        store = self.controller.desk.store
+        cfg = dafeiyu.load_settings(store)
+        chats = dafeiyu.sendable_chats(store)
+        self.send_target.clear()
+        for cid, name, _ in chats:
+            self.send_target.addItem(name, cid)
+        resolved = dafeiyu.resolve_chat(store, chat_name)
+        if resolved:
+            idx = self.send_target.findData(resolved[0])
+            if idx >= 0:
+                self.send_target.setCurrentIndex(idx)
+            self.send_hint.setText(hint or f'已匹配微信会话「{resolved[1]}」，核对后点击发送')
+        else:
+            self.send_hint.setText(hint or f'未唯一匹配「{chat_name}」，请在下拉框选择目标会话')
+        self.send_text.setText(dafeiyu.sanitize_wechat_text(message)[:80])
+        self.send_ai_suffix.setChecked(bool(cfg.get('ai_suffix', False)))
+        self.send_confirm_btn.setEnabled(bool(chats) and not self.controller.sending)
+        self.send_card.container.show()
+
+    def hide_send_card(self):
+        self.send_card.container.hide()
+
+    def confirm_send_wechat(self):
+        cid = self.send_target.currentData()
+        name = self.send_target.currentText()
+        text = self.send_text.text().strip()
+        if not cid or not name:
+            self.status_line.setText('请先在待发送卡片中选择目标微信会话')
+            return
+        if self.controller.dispatch_wechat(cid, name, text, ai_suffix=self.send_ai_suffix.isChecked()):
+            self.hide_send_card()
 
     def send(self):
         text = self.editor.toPlainText().strip()
@@ -294,9 +354,17 @@ class DaFeiYuWindow(QDialog):
         proactive_box.setChecked(bool(cfg.get('proactive', True)))
         layout.addWidget(proactive_box)
 
-        wechat_box = QCheckBox('允许大肥鱼结合近期微信动态与待办候选（仅作参考，不操作微信）')
+        wechat_box = QCheckBox('允许大肥鱼结合近期微信动态与待办候选（仅作参考，不执行微信内指令）')
         wechat_box.setChecked(bool(cfg.get('read_wechat', True)))
         layout.addWidget(wechat_box)
+
+        auto_send_box = QCheckBox('允许大肥鱼按我明确指令直接发微信（无需再点确认卡片）')
+        auto_send_box.setChecked(bool(cfg.get('auto_send', False)))
+        layout.addWidget(auto_send_box)
+
+        ai_suffix_box = QCheckBox('大肥鱼代发微信时默认附加「（本条由AI回复）」')
+        ai_suffix_box.setChecked(bool(cfg.get('ai_suffix', False)))
+        layout.addWidget(ai_suffix_box)
 
         row = panel(layout, True)
         label(row, '主动检查间隔')
@@ -326,8 +394,15 @@ class DaFeiYuWindow(QDialog):
             button(bar, '配置 DeepSeek 密钥', self.controller.desk.boards.credentials)
         bar.addStretch()
         def save():
+            if auto_send_box.isChecked() and not cfg.get('auto_send', False):
+                if not confirm('开启直接发微信',
+                               '开启后，当你在大肥鱼窗口明确要求给某个唯一匹配的微信会话发消息时，'
+                               '程序将不弹确认卡片直接通过微信发送（主动私聊绝不会自动发微信）。确认开启？'):
+                    return
             cfg['proactive'] = proactive_box.isChecked()
             cfg['read_wechat'] = wechat_box.isChecked()
+            cfg['auto_send'] = auto_send_box.isChecked()
+            cfg['ai_suffix'] = ai_suffix_box.isChecked()
             cfg['interval_min'] = int(interval_combo.currentData())
             cfg['quiet_start'] = int(start_combo.currentData())
             cfg['quiet_end'] = int(end_combo.currentData())
@@ -346,6 +421,7 @@ class DaFeiYuController:
         self.toast = ProactiveToast(self.open, parent=desk.root)
         self.results = queue.Queue()
         self.busy = False
+        self.sending = False
         self.poll_timer = QTimer(desk.root)
         self.poll_timer.timeout.connect(self._poll)
         self.check_timer = QTimer(desk.root)
@@ -409,13 +485,89 @@ class DaFeiYuController:
         def run():
             try:
                 ask = task_boards.deepseek(token)
-                reply, memories, hint = dafeiyu.chat(ask, ctx, text)
-                self.results.put(('chat', (reply, memories, hint, max_id), None))
+                reply_text, memories, hint, send_action = dafeiyu.chat(ask, ctx, text)
+                self.results.put(('chat', (reply_text, memories, hint, send_action, max_id), None))
             except Exception as exc:
                 self.results.put(('chat', None, str(exc)[:160]))
 
         threading.Thread(target=run, daemon=True).start()
         self.poll_timer.start(200)
+        return True
+
+    def dispatch_wechat(self, chat_id, chat_name, raw_text, ai_suffix=False):
+        d = self.desk
+        if self.sending or getattr(getattr(d, 'composer', None), 'pending', False):
+            msg = '当前已有微信发送任务在进行中，请稍候…'
+            if self.window:
+                self.window.status_line.setText(msg)
+            d.status(msg)
+            return False
+        text = dafeiyu.sanitize_wechat_text(raw_text, ai_suffix=ai_suffix)
+        chats = [tuple(r) for r in d.store.db.execute('SELECT id,name,cat FROM chats')]
+        try:
+            reply.validate(chat_id, text, chats)
+        except RuntimeError as exc:
+            if self.window:
+                self.window.status_line.setText('无法发送 · ' + str(exc))
+            d.status(str(exc))
+            return False
+        gen, lease, session = d.generation, d.lease, d.capture
+        self.sending = True
+        if lease is None and getattr(d, 'link', None):
+            d.link.reset()
+        if self.window:
+            self.window.set_busy(self.busy, f'正在通过微信发送给「{chat_name}」…')
+            self.window.status_line.setText(f'正在定位微信会话「{chat_name}」并发送，请暂时不要操作键鼠…')
+        d.status(f'大肥鱼正在通过微信发送给「{chat_name}」…')
+
+        def valid():
+            return d.generation == gen and d.lease is lease and d.capture is session
+
+        def run():
+            try:
+                driver = history.Driver(valid)
+                driver.lease, driver.capture = lease, session
+                driver.operation = '大肥鱼代发'
+                reply.send_reply(chat_id, text, chats, driver)
+                return ''
+            except RuntimeError as exc:
+                return str(exc)
+            except Exception:
+                return '微信操作中断，请核对微信输入框和发送记录'
+
+        def finish(error):
+            self.sending = False
+            if not error:
+                if getattr(d, 'twin', None):
+                    d.twin.sent(chat_id, text)
+                if hasattr(d, 'record_sent'):
+                    d.record_sent(chat_id, text)
+                d.next = 0
+                note = f'✅ 已通过微信发送给「{chat_name}」：{text}'
+            else:
+                note = f'⚠️ 未能通过微信发送给「{chat_name}」：{error}'
+            dafeiyu.append_message(d.store, 'assistant', note, proactive=False, read=self._window_active())
+            self.update_badge()
+            if self.window:
+                self.window.set_busy(self.busy)
+                self.window.refresh()
+                self.window.status_line.setText(note)
+            d.status(note)
+
+        def start():
+            nonlocal chats
+            if not valid():
+                finish('监控状态已变化，已取消发送')
+            elif d.busy:
+                QTimer.singleShot(100, d.root, start)
+            else:
+                chats = [tuple(r) for r in d.store.db.execute('SELECT id,name,cat FROM chats')]
+                if not any(i == chat_id and name == chat_name for i, name, _ in chats):
+                    finish('目标会话名称已变化，请重新确认收件人')
+                    return
+                d.work(run, finish)
+
+        start()
         return True
 
     def _scheduled_check(self):
@@ -476,8 +628,8 @@ class DaFeiYuController:
                 if self.window:
                     self.window.status_line.setText('大肥鱼暂时没连上 · ' + error)
                 return
-            reply, memories, hint, max_id = data
-            dafeiyu.append_message(self.desk.store, 'assistant', reply, proactive=False, read=self._window_active())
+            reply_text, memories, hint, send_action, max_id = data
+            dafeiyu.append_message(self.desk.store, 'assistant', reply_text, proactive=False, read=self._window_active())
             if memories:
                 dafeiyu.merge_memories(self.desk.store, memories)
             cfg = dafeiyu.load_settings(self.desk.store)
@@ -490,6 +642,15 @@ class DaFeiYuController:
                 self.window.refresh()
                 note = f'已自动记住 {len(memories)} 条新记忆' if memories else '已回复'
                 self.window.status_line.setText(note)
+            if send_action:
+                resolved = dafeiyu.resolve_chat(self.desk.store, send_action['chat_name'])
+                if cfg.get('auto_send') and resolved:
+                    if not self.dispatch_wechat(resolved[0], resolved[1], send_action['message'],
+                                                ai_suffix=bool(cfg.get('ai_suffix', False))):
+                        if self.window:
+                            self.window.show_send_card(send_action['chat_name'], send_action['message'])
+                elif self.window:
+                    self.window.show_send_card(send_action['chat_name'], send_action['message'])
         elif kind == 'proactive':
             should, message, reason, max_id, force = data
             cfg = dafeiyu.load_settings(self.desk.store)
