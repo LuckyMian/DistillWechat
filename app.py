@@ -63,6 +63,8 @@ class Desk:
         self.boards=Boards(self)
         from memory_ui import Twin
         self.twin=Twin(self)
+        from dafeiyu_ui import DaFeiYuController
+        self.dafeiyu=DaFeiYuController(self)
         self.thumbnails={}
         self._nudged=False
         self.tick_timer=QTimer(root)
@@ -271,8 +273,9 @@ class Desk:
         self.watchnote.setText('双击图片或表情预览并另存。项目群可额外绑定专用目录，自动复制已有及新增文件。\n'+(c['folder'] if c and c['folder'] else '未绑定目录'))
         if c and c['cat']!=CATS[-1]:
             for r in self.store.rows(self.current):
+                if r['source'].startswith('列表摘要'): continue
                 if self.query.text().lower() in (r['body']+r['tags']+r['author']).lower():
-                    state='摘要' if r['source'].startswith('列表摘要') else '分组' if '微信分组时间' in r['source'] else '·'
+                    state='分组' if '微信分组时间' in r['source'] else '·'
                     if marker_key(r['body']): state=r['body'][1:3]
                     stamp=('采 ' if '采集时间' in r['source'] else '')+r['stamp']
                     self.entries.append(('完成' if r['done'] else state,stamp,r['author'],r['tags'],r['due'],r['body']),str(r['id']))
@@ -311,6 +314,7 @@ class Desk:
         self.task_review.pending.clear()
         from task_filter import candidates
         for r in candidates(self.store.db):
+            if r['source'].startswith('列表摘要'): continue
             if self.matches_filters(r) and self.task_review.visible(r):
                 self.tasks.append((r['name'],r['author'],r['tags'],r['due'],r['body']),str(r['id']))
 
@@ -973,18 +977,6 @@ class Desk:
                 self.refresh(preserve=True)
             if added:
                 msg=f'新增或补全 {added} 个会话 · 下一轮自动匹配'
-            summaries=0
-            fresh=set()
-            for i,name,badge,body in previews:
-                i=i or index.get(vision.normalize(name))
-                if not i or vision.is_counter(body): continue
-                source='列表摘要 · 未读标记' if badge else '列表摘要'
-                before=self.store.db.execute('SELECT count(*) FROM visible_entries WHERE chat=?',(i,)).fetchone()[0]
-                if self.store.ingest(i,body,source):
-                    summaries+=1
-                    copied.add(i)
-                    after=self.store.db.execute('SELECT count(*) FROM visible_entries WHERE chat=?',(i,)).fetchone()[0]
-                    if after>before: fresh.add(i)
             if self.generation==gen and result:
                 i,text,pics=result
                 count,n=self.store.store_capture(i,text,pics,bool(model and self.store.chat(i)['cat'] in PROJECTS))
@@ -1001,13 +993,13 @@ class Desk:
             if copied: self.details()
             if ai_failed: msg+=' · 视觉模型失败，已跳过未审核图片'
             if image_warnings: msg+=' · '+image_warnings[0]
-            summary=f'疑似未读 {len(marked)} · 新摘要 {summaries} · {msg} · 目录异常 {warnings}'
+            summary=f'疑似未读 {len(marked)} · {msg} · 目录异常 {warnings}'
             if summary!=self.last_monitor_status or copied or added:
                 self.status(summary)
                 self.last_monitor_status=summary
             if discover and self.lease and names and not self.requested:
                 known=[tuple(r) for r in self.store.db.execute('SELECT id,name,cat FROM chats')]
-                incoming=self.incoming.update(names,title,known,previews,unread,fresh=fresh)
+                incoming=self.incoming.update(names,title,known,previews,unread)
                 notice=(result[0],notices[-1]) if notices and result else None
                 if incoming: self.backfill(incoming[0],True,newest=True)
                 elif notice and notice!=self.latest_notice:

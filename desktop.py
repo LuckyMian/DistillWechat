@@ -331,8 +331,10 @@ def build_ui(d):
     bar.addWidget(d.account_button)
     d.account_button.hide()
     bar.addStretch()
+    d.dafeiyu_button = button(bar,'🐟 大肥鱼',lambda:d.dafeiyu.open())
+    d.dafeiyu_button.setToolTip('打开大肥鱼专属私聊窗口（你的私人 AI 伙伴与助手，支持主动私聊与长期记忆）')
     d.dedup=button(bar,'一键去重',d.scan_duplicates)
-    d.dedup.setToolTip('扫描当前账号全部本地聊天记录，折叠重复采集的正文和列表摘要，保留原始记录。')
+    d.dedup.setToolTip('扫描当前账号全部本地聊天记录，折叠重复采集的正文，保留原始记录。')
     d.state = label(bar,'●  已暂停','status')
     d.view_wx = button(bar,'查看微信',lambda:d.lease and d.lease.show())
     d.view_wx.setEnabled(False)
@@ -432,11 +434,11 @@ def build_ui(d):
     button(actions,'导出汇总',d.export)
     from task_filter import TaskReview
     d.task_review = TaskReview(d)
-    button(actions,'千问 4B 筛选',d.task_review.start).setToolTip(
-        '每次最多筛选 12 条短消息，保留人工标记和原文，完成即卸载模型')
+    button(actions,'DeepSeek 分析待办',d.task_review.start).setToolTip(
+        '使用 DeepSeek 分析待办候选，过滤闲聊和已取消事项，保留人工标记和原文')
     actions.addStretch()
     d.auto_review = QCheckBox('每 30 分钟')
-    d.auto_review.setToolTip('仅监控期间自动筛选，未出现新候选时不加载模型')
+    d.auto_review.setToolTip('仅监控期间定时用 DeepSeek 自动分析新增待办候选')
     d.auto_review.setChecked(d.store.pref('auto_review','1')=='1')
     d.auto_review.toggled.connect(lambda on: d.store.set('auto_review',str(int(on))))
     actions.addWidget(d.auto_review)

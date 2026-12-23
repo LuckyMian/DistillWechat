@@ -5,8 +5,9 @@ import re
 from itertools import groupby
 from project_ai import validated_items
 from brief_names import BriefNames
-from task_filter import MODEL
 from categories import ALL_PROJECTS, PROJECTS, NOTICE
+
+MODEL = 'qwen3:4b'
 
 CHANGES = '修改意见汇总'
 GENERAL = '分类时段汇总'
