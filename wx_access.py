@@ -210,6 +210,28 @@ def write_list(driver,key,text):
             raise RuntimeError('正文回读不一致，请检查草稿')
 
 
+def invoke_send(driver,key,expected):
+    """Invoke WeChat's native UIA Send button only if the exact draft is still unsent."""
+    with controls() as root:
+        if title(root)!=key:
+            return False
+        editor=root.EditControl(AutomationId='chat_input_field')
+        if not editor.Exists(.2,.05):
+            return False
+        if editor.GetValuePattern().Value.replace('\r\n','\n')!=expected:
+            return False
+        btn=root.ButtonControl(Name='发送')
+        if not btn.Exists(.3,.05):
+            return False
+        pattern=btn.GetInvokePattern()
+        if not pattern:
+            return False
+        driver.check()
+        pattern.Invoke()
+        time.sleep(.42)
+        return True
+
+
 def send_brief(driver,chat_id,chats,text):
     import reply
     from categories import PROJECTS, NOTICE, PERSONAL_GROUP

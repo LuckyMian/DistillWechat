@@ -165,7 +165,7 @@ class DaFeiYuWindow(QDialog):
         card_top = panel(self.send_card, True)
         label(card_top, '📤 待发送微信消息', 'heading')
         card_top.addStretch()
-        label(card_top, '发送时自动附加「（本条通过AI发送）」')
+        label(card_top, '按大肥鱼草稿原样发送（保留记忆中的后缀）')
         card_target = panel(self.send_card, True)
         label(card_target, '发给')
         self.send_target = QComboBox()
@@ -356,7 +356,7 @@ class DaFeiYuWindow(QDialog):
         wechat_box.setChecked(bool(cfg.get('read_wechat', True)))
         layout.addWidget(wechat_box)
 
-        auto_send_box = QCheckBox('允许大肥鱼按我明确指令直接发微信（无需再点确认卡片，自动附带「（本条通过AI发送）」）')
+        auto_send_box = QCheckBox('允许大肥鱼按我明确指令直接发微信（无需再点确认卡片）')
         auto_send_box.setChecked(bool(cfg.get('auto_send', False)))
         layout.addWidget(auto_send_box)
 
@@ -495,7 +495,7 @@ class DaFeiYuController:
                 self.window.status_line.setText(msg)
             d.status(msg)
             return False
-        text = dafeiyu.sanitize_wechat_text(raw_text, ai_suffix=True)
+        text = dafeiyu.sanitize_wechat_text(raw_text, ai_suffix=False)
         chats = [tuple(r) for r in d.store.db.execute('SELECT id,name,cat FROM chats')]
         try:
             reply.validate(chat_id, text, chats)

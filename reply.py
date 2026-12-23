@@ -127,6 +127,15 @@ def send_reply(chat_id, text, chats, driver):
     try:
         driver.send(frame,button)
         frame = driver.grab()
-        inspect_editor(frame,history.visible(frame),key)
+        try:
+            inspect_editor(frame,history.visible(frame),key)
+        except RuntimeError:
+            if isinstance(driver, history.Driver):
+                import wx_access
+                if wx_access.invoke_send(driver, key, text):
+                    frame = driver.grab()
+                    inspect_editor(frame,history.visible(frame),key)
+                    return
+            raise
     except Exception as exc:
         raise RuntimeError('发送结果未知，请先核对微信，避免重复发送') from exc

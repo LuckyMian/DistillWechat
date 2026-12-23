@@ -103,6 +103,7 @@ class Driver:
             gui.PostMessage(hwnd,con.WM_MOUSEMOVE,0,pack(x,y))
             gui.PostMessage(hwnd,con.WM_MOUSEWHEEL,(delta&65535)<<16,pack(*screen))
         else:
+            gui.PostMessage(hwnd,con.WM_MOUSEMOVE,0,pack(x,y))
             gui.PostMessage(hwnd,con.WM_LBUTTONDOWN,con.MK_LBUTTON,pack(x,y))
             gui.PostMessage(hwnd,con.WM_LBUTTONUP,0,pack(x,y))
             if double:

@@ -317,13 +317,13 @@ def resolve_chat(store, target_name):
     return None
 
 
-def sanitize_wechat_text(text, ai_suffix=True):
+def sanitize_wechat_text(text, ai_suffix=False):
     cleaned = re.sub(r'\s+', ' ', (text or '')).strip()
     if not cleaned:
         return ''
     if ai_suffix:
         return reply.ai_draft(cleaned)
-    return reply.ai_body(cleaned)
+    return cleaned
 
 
 def build_context(store, settings=None, now_dt=None):
