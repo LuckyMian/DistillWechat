@@ -165,8 +165,7 @@ class DaFeiYuWindow(QDialog):
         card_top = panel(self.send_card, True)
         label(card_top, '📤 待发送微信消息', 'heading')
         card_top.addStretch()
-        self.send_ai_suffix = QCheckBox('附加「（本条由AI回复）」')
-        card_top.addWidget(self.send_ai_suffix)
+        label(card_top, '发送时自动附加「（本条通过AI发送）」')
         card_target = panel(self.send_card, True)
         label(card_target, '发给')
         self.send_target = QComboBox()
@@ -289,8 +288,7 @@ class DaFeiYuWindow(QDialog):
             self.send_hint.setText(hint or f'已匹配微信会话「{resolved[1]}」，核对后点击发送')
         else:
             self.send_hint.setText(hint or f'未唯一匹配「{chat_name}」，请在下拉框选择目标会话')
-        self.send_text.setText(dafeiyu.sanitize_wechat_text(message)[:80])
-        self.send_ai_suffix.setChecked(bool(cfg.get('ai_suffix', False)))
+        self.send_text.setText(dafeiyu.sanitize_wechat_text(message, ai_suffix=False)[:80])
         self.send_confirm_btn.setEnabled(bool(chats) and not self.controller.sending)
         self.send_card.container.show()
 
@@ -304,7 +302,7 @@ class DaFeiYuWindow(QDialog):
         if not cid or not name:
             self.status_line.setText('请先在待发送卡片中选择目标微信会话')
             return
-        if self.controller.dispatch_wechat(cid, name, text, ai_suffix=self.send_ai_suffix.isChecked()):
+        if self.controller.dispatch_wechat(cid, name, text):
             self.hide_send_card()
 
     def send(self):
@@ -358,13 +356,9 @@ class DaFeiYuWindow(QDialog):
         wechat_box.setChecked(bool(cfg.get('read_wechat', True)))
         layout.addWidget(wechat_box)
 
-        auto_send_box = QCheckBox('允许大肥鱼按我明确指令直接发微信（无需再点确认卡片）')
+        auto_send_box = QCheckBox('允许大肥鱼按我明确指令直接发微信（无需再点确认卡片，自动附带「（本条通过AI发送）」）')
         auto_send_box.setChecked(bool(cfg.get('auto_send', False)))
         layout.addWidget(auto_send_box)
-
-        ai_suffix_box = QCheckBox('大肥鱼代发微信时默认附加「（本条由AI回复）」')
-        ai_suffix_box.setChecked(bool(cfg.get('ai_suffix', False)))
-        layout.addWidget(ai_suffix_box)
 
         row = panel(layout, True)
         label(row, '主动检查间隔')
@@ -402,7 +396,6 @@ class DaFeiYuWindow(QDialog):
             cfg['proactive'] = proactive_box.isChecked()
             cfg['read_wechat'] = wechat_box.isChecked()
             cfg['auto_send'] = auto_send_box.isChecked()
-            cfg['ai_suffix'] = ai_suffix_box.isChecked()
             cfg['interval_min'] = int(interval_combo.currentData())
             cfg['quiet_start'] = int(start_combo.currentData())
             cfg['quiet_end'] = int(end_combo.currentData())
@@ -494,7 +487,7 @@ class DaFeiYuController:
         self.poll_timer.start(200)
         return True
 
-    def dispatch_wechat(self, chat_id, chat_name, raw_text, ai_suffix=False):
+    def dispatch_wechat(self, chat_id, chat_name, raw_text):
         d = self.desk
         if self.sending or getattr(getattr(d, 'composer', None), 'pending', False):
             msg = '当前已有微信发送任务在进行中，请稍候…'
@@ -502,7 +495,7 @@ class DaFeiYuController:
                 self.window.status_line.setText(msg)
             d.status(msg)
             return False
-        text = dafeiyu.sanitize_wechat_text(raw_text, ai_suffix=ai_suffix)
+        text = dafeiyu.sanitize_wechat_text(raw_text, ai_suffix=True)
         chats = [tuple(r) for r in d.store.db.execute('SELECT id,name,cat FROM chats')]
         try:
             reply.validate(chat_id, text, chats)
@@ -528,6 +521,7 @@ class DaFeiYuController:
                 driver = history.Driver(valid)
                 driver.lease, driver.capture = lease, session
                 driver.operation = '大肥鱼代发'
+                driver.ignore_other_input = True
                 reply.send_reply(chat_id, text, chats, driver)
                 return ''
             except RuntimeError as exc:
@@ -645,8 +639,7 @@ class DaFeiYuController:
             if send_action:
                 resolved = dafeiyu.resolve_chat(self.desk.store, send_action['chat_name'])
                 if cfg.get('auto_send') and resolved:
-                    if not self.dispatch_wechat(resolved[0], resolved[1], send_action['message'],
-                                                ai_suffix=bool(cfg.get('ai_suffix', False))):
+                    if not self.dispatch_wechat(resolved[0], resolved[1], send_action['message']):
                         if self.window:
                             self.window.show_send_card(send_action['chat_name'], send_action['message'])
                 elif self.window:

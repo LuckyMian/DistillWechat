@@ -25,7 +25,6 @@ DEFAULT_SETTINGS = {
     'quiet_start': 23,
     'quiet_end': 8,
     'auto_send': False,
-    'ai_suffix': False,
     'last_proactive_ts': 0.0,
     'last_seen_entry_id': 0,
     'follow_up_hint': '',
@@ -318,13 +317,13 @@ def resolve_chat(store, target_name):
     return None
 
 
-def sanitize_wechat_text(text, ai_suffix=False):
+def sanitize_wechat_text(text, ai_suffix=True):
     cleaned = re.sub(r'\s+', ' ', (text or '')).strip()
     if not cleaned:
         return ''
     if ai_suffix:
         return reply.ai_draft(cleaned)
-    return cleaned
+    return reply.ai_body(cleaned)
 
 
 def build_context(store, settings=None, now_dt=None):
@@ -373,7 +372,7 @@ def chat(ask, context, user_text):
             if topic and content and not SENSITIVE.search(topic + content):
                 cleaned.append({'topic': topic[:60], 'content': content[:240]})
         chat_name = str(raw_action.get('chat_name', '')).strip()[:80]
-        message = sanitize_wechat_text(str(raw_action.get('message', '')))
+        message = sanitize_wechat_text(str(raw_action.get('message', '')), ai_suffix=False)
         send_action = {'chat_name': chat_name, 'message': message} if (chat_name and message) else None
         return reply_text, cleaned, hint, send_action
     except (ValueError, KeyError, TypeError, AttributeError) as exc:

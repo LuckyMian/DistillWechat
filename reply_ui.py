@@ -154,9 +154,10 @@ class Composer:
         if self.pending or not self.current:
             return
         key, text = self.current, self.edit.text()
-        if key in self.ai_drafts:
+        if text.strip():
             text = reply.ai_draft(text)
-            self.edit.setText(text)
+            if key in self.ai_drafts:
+                self.edit.setText(text)
         chats = [tuple(r) for r in d.store.db.execute('SELECT id,name,cat FROM chats')]
         try:
             reply.validate(key[0],text,chats)

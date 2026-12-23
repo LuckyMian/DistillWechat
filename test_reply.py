@@ -13,7 +13,7 @@ class ReplyTest(unittest.TestCase):
     button = [('发送',.99,[(87,12),(115,12),(115,28),(87,28)])]
 
     def test_ai_disclosure(self):
-        expected='收到（本条由AI回复）'
+        expected='收到（本条通过AI发送）'
         for text in ('收到',expected,'收到（本条内容由AI回复）(本条由 AI 回复)','收到（本条消息来自AI）'):
             self.assertEqual(reply.ai_draft(text),expected)
         self.assertEqual(reply.ai_draft('  '),'')
@@ -21,7 +21,7 @@ class ReplyTest(unittest.TestCase):
         reply.validate(1,reply.ai_draft('字'*80),self.chats)
         with self.assertRaises(RuntimeError):
             reply.validate(1,reply.AI_SUFFIX,self.chats)
-        self.assertTrue(reply.draft_matches([('收到(本条由Al回复)',.99,[])],expected))
+        self.assertTrue(reply.draft_matches([('收到(本条通过Al发送)',.99,[])],expected))
         self.assertFalse(reply.draft_matches([('收到',.99,[])],expected))
 
     def test_invalid(self):
@@ -151,7 +151,7 @@ class ReplyTest(unittest.TestCase):
                         else: buttons[action].click()
                     send.assert_called_once()
                     self.assertEqual(send.call_args.args[1],i)
-                    self.assertEqual(send.call_args.args[-1],'❌1 调大标题')
+                    self.assertEqual(send.call_args.args[-1],'❌1 调大标题（本条通过AI发送）')
                     self.assertEqual(ui.edit.text(),'原草稿')
                     d.store.set_domain(i,'个人')
                     ui.send_reviewed((i,'项目甲'),'❌1 调大标题')

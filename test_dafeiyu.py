@@ -123,12 +123,13 @@ class DaFeiYuTests(unittest.TestCase):
             qt.processEvents()
             self.assertTrue(win.send_card.container.isVisible())
             self.assertEqual(win.send_target.currentText(), '测试会话')
-            with patch('dafeiyu_ui.history.Driver'), patch('dafeiyu_ui.reply.send_reply') as send_reply:
+            with patch('dafeiyu_ui.history.Driver') as drv, patch('dafeiyu_ui.reply.send_reply') as send_reply:
                 desk.work = lambda fn, done, quiet=False: done(fn())
                 win.confirm_send_wechat()
                 qt.processEvents()
                 send_reply.assert_called_once()
-                self.assertEqual(send_reply.call_args.args[:2], (cid, '收到，马上处理'))
+                self.assertEqual(send_reply.call_args.args[:2], (cid, '收到，马上处理（本条通过AI发送）'))
+                self.assertTrue(drv.return_value.ignore_other_input)
                 self.assertFalse(win.send_card.container.isVisible())
                 self.assertIn('已通过微信发送', dafeiyu.load_messages(desk.store)[-1]['text'])
             win.close()
@@ -136,3 +137,15 @@ class DaFeiYuTests(unittest.TestCase):
             desk.dafeiyu.toast.close()
             desk.store.db.close()
             root.close()
+
+    def test_driver_ignore_other_input_only_aborts_on_wechat_foreground(self):
+        import history_capture as history
+        with patch('vision.find', return_value=(111, 222)), \
+             patch('win32api.GetLastInputInfo', side_effect=[100, 200, 200]), \
+             patch('win32gui.GetForegroundWindow', side_effect=[999, 111]), \
+             patch('win32gui.IsWindowEnabled', return_value=True):
+            drv = history.Driver(lambda: True)
+            drv.ignore_other_input = True
+            drv.check()
+            with self.assertRaisesRegex(RuntimeError, '已检测到操作或暂停'):
+                drv.check()

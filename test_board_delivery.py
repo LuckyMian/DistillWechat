@@ -192,7 +192,7 @@ class ChecklistDelivery(unittest.TestCase):
             panel.tick()
             panel.tick()
             publish.assert_called_once()
-            self.assertEqual(publish.call_args.args[-1],'✅1 标题放大')
+            self.assertEqual(publish.call_args.args[-1],'✅1 标题放大（本条通过AI发送）')
             self.assertEqual(len(boards.settings(self.store,self.i)['events']),2)
 
     def test_late_backfill_does_not_close_newer_request(self):

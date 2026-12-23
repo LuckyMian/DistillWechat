@@ -10,6 +10,7 @@ import wx_memory
 from desktop import Table, panel, label, combo, check, button, confirm, dialog
 import task_boards as boards
 import history_capture
+import reply
 import revisions
 import wx_access
 
@@ -348,6 +349,8 @@ class Boards:
     def dispatch(self,i,text,finished=None):
         """Send exactly the reviewed text, independent of later board edits."""
         d=self.d
+        if text.strip() and not text.rstrip().endswith(reply.AI_SUFFIX):
+            text=(text.rstrip()+'\n'+reply.AI_SUFFIX) if '\n' in text else reply.ai_draft(text)
         self.outbox.pop(i,None)
         state=boards.settings(d.store,i)
         state['attempt']=boards.signature(text)

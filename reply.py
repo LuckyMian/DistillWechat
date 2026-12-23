@@ -10,8 +10,8 @@ import autochat
 import history_capture as history
 import vision
 
-AI_SUFFIX = '（本条由AI回复）'
-_MARKER = re.compile(r'[（(]\s*本条(?:内容|消息)?\s*(?:由\s*AI\s*回复|来自\s*AI)\s*[）)]', re.I)
+AI_SUFFIX = '（本条通过AI发送）'
+_MARKER = re.compile(r'[（(]\s*本条(?:内容|消息)?\s*(?:通过\s*AI\s*发送|由\s*AI\s*回复|来自\s*AI)\s*[）)]', re.I)
 
 
 def ai_body(text):
@@ -43,7 +43,7 @@ def draft_matches(tokens, expected):
         return True
     # Only tolerate OCR variants in the trailing disclosure and Word
     # extension. Keep the filename stem, message and other spacing exact.
-    disclosure = re.search(r' ?[（(](本条消息来自AI|本条由AI回复)[）)]$', expected)
+    disclosure = re.search(r' ?[（(](本条消息来自AI|本条由AI回复|本条通过AI发送)[）)]$', expected)
     if disclosure and disclosure.start():
         expected = expected[:disclosure.start()]
         marker = disclosure[1].replace('AI', 'A[Il]')

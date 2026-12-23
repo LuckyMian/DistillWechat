@@ -91,7 +91,7 @@ class TwinTest(unittest.TestCase):
             prompt=cloud.return_value.call_args.args[0]
             self.assertIn('仅发送这一行',prompt)
             self.assertNotIn('模拟原文要删除',prompt)
-            self.assertEqual(win.findChild(QLineEdit).text(),'确认下时间？（本条由AI回复）')
+            self.assertEqual(win.findChild(QLineEdit).text(),'确认下时间？（本条通过AI发送）')
             self.assertFalse(self.d.composer.edit.text())
             self.assertEqual(coach.thread(self.s,self.i)[0]['助手'],'DeepSeek')
             win.reject()
@@ -136,7 +136,7 @@ class TwinTest(unittest.TestCase):
             next(t for t in timers if t.isSingleShot()).timeout.emit()
             next(t for t in timers if not t.isSingleShot() and t.isActive()).timeout.emit()
             ocr.assert_called_once()
-            self.assertEqual(win.findChild(QLineEdit).text(),'内存只有32GB（本条由AI回复）')
+            self.assertEqual(win.findChild(QLineEdit).text(),'内存只有32GB（本条通过AI发送）')
             self.assertIn('RAM: 32 GB',next(e for e in win.findChildren(QPlainTextEdit) if e.isReadOnly()).toPlainText())
             for call in ask.call_args_list:
                 self.assertIn('RAM: 32 GB',call.args[1])
@@ -174,7 +174,7 @@ class TwinTest(unittest.TestCase):
             click('教千问并拟回复')
             win.findChild(QTimer).timeout.emit()
             self.assertNotIn('你好',ask.call_args.args[1])
-            self.assertEqual(win.findChild(QLineEdit).text(),'已收到文件文山配楼.docx，稍后会查看（本条由AI回复）')
+            self.assertEqual(win.findChild(QLineEdit).text(),'已收到文件文山配楼.docx，稍后会查看（本条通过AI发送）')
             win.reject()
             self.s.ingest(self.i,[('乙','@云天明'),('乙','新版.pdf2.1MB微信电脑版')],'窗口 OCR')
             self.d.running=True
@@ -185,7 +185,7 @@ class TwinTest(unittest.TestCase):
             next(t for t in timers if t.isSingleShot()).timeout.emit()
             next(t for t in timers if not t.isSingleShot() and t.isActive()).timeout.emit()
             click('放入回复框')
-            self.assertEqual(self.d.composer.edit.text(),'已收到文件新版.pdf，稍后会查看（本条由AI回复）')
+            self.assertEqual(self.d.composer.edit.text(),'已收到文件新版.pdf，稍后会查看（本条通过AI发送）')
             self.assertEqual(ask.call_count,5)
             self.assertIn('新版.pdf',ask.call_args.args[1])
             cloud.assert_not_called()
@@ -412,7 +412,7 @@ class TwinTest(unittest.TestCase):
         self.assertEqual(result['text'],'图发我瞅瞅')
         with patch('reply.send_reply') as send:
             self.t.use()
-            self.assertEqual(self.d.composer.edit.text(),'图发我瞅瞅（本条由AI回复）')
+            self.assertEqual(self.d.composer.edit.text(),'图发我瞅瞅（本条通过AI发送）')
             send.assert_not_called()
         self.d.current=self.s.add('同事','普通私聊')
         self.d.details()
@@ -428,11 +428,11 @@ class TwinTest(unittest.TestCase):
         with patch.object(self.d,'running',True),patch.object(self.d,'lease',Mock()),patch(
                 'reply_ui.QMessageBox') as box:
             composer.send()
-            self.assertTrue(box.return_value.setText.call_args.args[0].endswith('我看看（本条由AI回复）'))
+            self.assertTrue(box.return_value.setText.call_args.args[0].endswith('我看看（本条通过AI发送）'))
             composer.edit.clear()
             composer.edit.setText('手写')
             composer.send()
-            self.assertTrue(box.return_value.setText.call_args.args[0].endswith('手写'))
+            self.assertTrue(box.return_value.setText.call_args.args[0].endswith('手写（本条通过AI发送）'))
 
     def test_confirm_without_taking_over_wechat(self):
         d=self.d
@@ -448,7 +448,7 @@ class TwinTest(unittest.TestCase):
                 send.assert_not_called()
                 dialog.clickedButton.return_value=dialog.addButton.return_value
                 d.composer.send()
-                send.assert_called_once_with(self.i,'确认（本条由AI回复）',unittest.mock.ANY,driver.return_value)
+                send.assert_called_once_with(self.i,'确认（本条通过AI发送）',unittest.mock.ANY,driver.return_value)
                 self.assertIsNone(driver.return_value.lease)
                 self.assertFalse(d.composer.pending)
                 send.reset_mock()
