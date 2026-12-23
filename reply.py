@@ -35,14 +35,17 @@ def validate(chat_id, text, chats):
     return key
 
 
+_PUNCT = str.maketrans('，。：？！；（）', ',.:?!;()')
+
+
 def draft_matches(tokens, expected):
-    if len(tokens) != 1 or not tokens[0][1] >= .9:
+    if not tokens or any(t[1] < .9 for t in tokens):
         return False
-    actual = tokens[0][0]
+    actual = ''.join(t[0] for t in tokens)
     if actual == expected:
         return True
-    # Only tolerate OCR variants in the trailing disclosure and Word
-    # extension. Keep the filename stem, message and other spacing exact.
+    # Only tolerate OCR variants in the trailing disclosure, full/half-width
+    # punctuation, and Word extension. Keep wording and spacing exact.
     disclosure = re.search(r' ?[（(](本条消息来自AI|本条由AI回复|本条通过AI发送)[）)]$', expected)
     if disclosure and disclosure.start():
         expected = expected[:disclosure.start()]
@@ -50,9 +53,8 @@ def draft_matches(tokens, expected):
         actual, count = re.subn(r' ?[（(]' + marker + r'[）)]$', '', actual)
         if not count:
             return False
-    return actual == expected or re.sub(
-        r'^(已?收到文件[^，]+\.doc)X，', r'\1x，', actual, count=1
-    ) == expected
+    actual = re.sub(r'^(已?收到文件[^，,]+\.doc)X([，,])', r'\1x\2', actual, count=1)
+    return actual == expected or actual.translate(_PUNCT) == expected.translate(_PUNCT)
 
 
 def inspect_editor(frame, layout, key, expected=''):

@@ -22,6 +22,10 @@ class ReplyTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             reply.validate(1,reply.AI_SUFFIX,self.chats)
         self.assertTrue(reply.draft_matches([('收到(本条通过Al发送)',.99,[])],expected))
+        self.assertTrue(reply.draft_matches([
+            ('下载还在跑,下完我检查一遍,今晚给你准信.',.97,[]),
+            ('（本条通过AI发送）',.99,[]),
+        ], '下载还在跑，下完我检查一遍，今晚给你准信。（本条通过AI发送）'))
         self.assertFalse(reply.draft_matches([('收到',.99,[])],expected))
 
     def test_invalid(self):
