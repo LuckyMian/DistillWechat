@@ -312,9 +312,12 @@ class Desk:
     def refresh_tasks(self):
         self.tasks.clear()
         self.task_review.pending.clear()
+        if not self.current: return
+        c=self.store.chat(self.current)
+        if not c or c['cat']==CATS[-1]: return
         from task_filter import candidates
         for r in candidates(self.store.db):
-            if r['source'].startswith('列表摘要'): continue
+            if r['chat']!=self.current or r['source'].startswith('列表摘要'): continue
             if self.matches_filters(r) and self.task_review.visible(r):
                 self.tasks.append((r['name'],r['author'],r['tags'],r['due'],r['body']),str(r['id']))
 
@@ -1099,7 +1102,7 @@ def main():
                 app=Desk(root,tmp)
                 app.demo()
                 qt.processEvents()
-                assert app.tasks.topLevelItemCount()>=3
+                assert app.tasks.topLevelItemCount()>=2
                 app.store.db.close()
                 root.close()
             if '--frame' in sys.argv:

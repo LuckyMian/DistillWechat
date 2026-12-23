@@ -145,7 +145,7 @@ class DaFeiYuWindow(QDialog):
         mem_head.addStretch()
         button(mem_head, '添加', self.add_memory)
         self.del_mem_btn = button(mem_head, '删除', self.delete_memory)
-        label(self.memory_panel, '大肥鱼会记住你的偏好、项目和约定，用来更自然地陪你聊天与提醒。').setWordWrap(True)
+        label(self.memory_panel, '与「学习窗口」及 DeepSeek 简报共享长期记忆，在这里添加或删除会同步生效。').setWordWrap(True)
         self.memory_tree = QTreeWidget()
         self.memory_tree.setRootIsDecorated(False)
         self.memory_tree.setHeaderHidden(True)

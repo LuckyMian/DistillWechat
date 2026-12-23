@@ -34,6 +34,15 @@ class DaFeiYuTests(unittest.TestCase):
         ])
         mem = dafeiyu.load_memory(self.store)
         self.assertEqual(mem, {'偏好': '喜欢简短直接的沟通方式'})
+        import learning
+        self.assertEqual(learning.notes(self.store, 0), {'偏好': '喜欢简短直接的沟通方式'})
+        learning.save(self.store, 0, 'notes', {'偏好': '喜欢简短直接的沟通方式', '称呼': '筷子指文涛'})
+        self.assertEqual(dafeiyu.load_memory(self.store).get('称呼'), '筷子指文涛')
+        self.store.set(dafeiyu.MEMORY_KEY, json.dumps({'旧记忆': '自动迁移'}, ensure_ascii=False))
+        migrated = dafeiyu.load_memory(self.store)
+        self.assertEqual(migrated.get('旧记忆'), '自动迁移')
+        self.assertEqual(learning.notes(self.store, 0).get('旧记忆'), '自动迁移')
+        self.assertEqual(self.store.pref(dafeiyu.MEMORY_KEY, ''), '')
 
     def test_quiet_hours_and_proactive_due(self):
         cfg = dict(dafeiyu.DEFAULT_SETTINGS, proactive=True, interval_min=30, quiet_start=23, quiet_end=8, last_proactive_ts=0)

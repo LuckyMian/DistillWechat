@@ -171,21 +171,34 @@ def mark_all_read(store):
 
 
 def load_memory(store):
-    try:
-        data = json.loads(store.pref(MEMORY_KEY, '{}'))
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
+    shared = learning.notes(store, 0)
+    if not isinstance(shared, dict):
+        shared = {}
+    legacy_raw = store.pref(MEMORY_KEY, '')
+    if legacy_raw:
+        try:
+            legacy = json.loads(legacy_raw)
+        except ValueError:
+            legacy = {}
+        if isinstance(legacy, dict) and legacy:
+            merged = dict(shared)
+            for k, v in legacy.items():
+                merged.setdefault(k, v)
+            shared = save_memory(store, merged)
+        store.set(MEMORY_KEY, '')
+    return shared
 
 
 def save_memory(store, memory):
     cleaned = {}
     for k, v in list(memory.items())[-MAX_MEMORIES:]:
-        key = str(k).strip()[:60]
-        val = str(v).strip()[:240]
+        key = str(k).strip()[:80]
+        val = str(v).strip()[:300]
         if key and val and not SENSITIVE.search(key + val):
             cleaned[key] = val
-    store.set(MEMORY_KEY, json.dumps(cleaned, ensure_ascii=False))
+    learning.save(store, 0, 'notes', cleaned)
+    if store.pref(MEMORY_KEY, ''):
+        store.set(MEMORY_KEY, '')
     return cleaned
 
 
@@ -275,8 +288,7 @@ def build_context(store, settings=None, now_dt=None):
     ]
     ctx = {
         '当前时间': dt.strftime('%Y-%m-%d %H:%M') + ' ' + time_period(dt),
-        '大肥鱼长期记忆': load_memory(store),
-        '通用工作记忆': learning.notes(store, 0),
+        '共享长期记忆': load_memory(store),
         '人物称呼': brief_names.load(store),
         '上次待跟进提醒': cfg.get('follow_up_hint', ''),
         '最近私聊记录': history,

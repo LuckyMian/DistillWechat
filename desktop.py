@@ -398,7 +398,7 @@ def build_ui(d):
     d.tabs = QTabWidget()
     main.addWidget(d.tabs,1)
     pages = []
-    for name in ['会话记录','全部待办','图片与附件','窗口采集','本地 AI','诊断']:
+    for name in ['会话记录','当前待办','图片与附件','窗口采集','本地 AI','诊断']:
         page = panel()
         page.setContentsMargins(0,14,0,0)
         widget = page.parentWidget()

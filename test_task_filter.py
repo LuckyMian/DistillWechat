@@ -46,8 +46,11 @@ class FilterTests(unittest.TestCase):
             desk = app.Desk(root, tmp)
             try:
                 cid = desk.store.add('测试群', CATS[0])
+                other = desk.store.add('其他群', CATS[0])
                 desk.store.ingest(cid, '请明天提交方案', '列表摘要')
                 desk.store.ingest(cid, '小林：请后天发我报价单', '窗口 OCR · 微信分组时间')
+                desk.store.ingest(other, '王工：下周三前确认图纸', '窗口 OCR · 微信分组时间')
+                desk.current = cid
                 desk.refresh_tasks()
                 qt.processEvents()
                 self.assertEqual(desk.tasks.topLevelItemCount(), 1)
