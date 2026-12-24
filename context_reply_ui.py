@@ -42,11 +42,8 @@ def open_reply(d):
     header=panel(layout,True)
     label(header,'个人助手','heading')
     stats=label(header,'',stretch=1)
-    modes=['千问 · 本机','千问 + DeepSeek 复核','DeepSeek · 云端']
-    try: configured=bool(d.boards.token or cloud_key.load(store.home))
-    except RuntimeError: configured=False
-    model=combo(header,modes,store.pref('assistant_model',modes[1] if configured else modes[0]))
-    model.activated.connect(lambda _:store.set('assistant_model',model.currentText()))
+    modes=['DeepSeek · 云端']
+    model=combo(header,modes,modes[0])
     split=QSplitter()
     split.setChildrenCollapsible(False)
     layout.addWidget(split,1)
@@ -219,13 +216,12 @@ def open_reply(d):
         timer.start(100)
         threading.Thread(target=run,daemon=True).start()
 
-    def preview(data,local):
+    def preview(data):
         preview_win,box=dialog(win,'DeepSeek · 核对本次外发内容')
         live.stop()
         preview_win.finished.connect(lambda _:live.start(1500))
         preview_win.resize(700,550)
-        warning='千问未返回结果，将由 DeepSeek 单独分析。' if model.currentIndex()==1 and not local else ''
-        info=label(box,warning+'仅本次将下方文字发至 api.deepseek.com，可能产生费用。可删改，图片只含识别文字。')
+        info=label(box,'仅本次将下方文字发至 api.deepseek.com，可能产生费用。可删改，图片只含识别文字。')
         info.setWordWrap(True)
         material=QPlainTextEdit()
         material.setPlainText(re.sub(r'(?i)sk-[a-z0-9_-]{12,}','[已遮蔽密钥]',json.dumps(data,ensure_ascii=False,indent=2)))
@@ -246,12 +242,9 @@ def open_reply(d):
                 return
             preview_win.accept()
             def run():
-                try: result=coach.respond(data,boards.deepseek(token),text)
+                try: return coach.respond(data,boards.deepseek(token),text)
                 except Exception as exc:
-                    if local: return dict(local,warning='DeepSeek 复核失败，已保留千问结果。')
                     raise RuntimeError('DeepSeek 未返回有效结果，原有输入和草稿已保留。') from exc
-                if local: result['first']=local['reason']
-                return result
             submit(run,'DeepSeek 正在分析已确认的材料…')
         button(buttons,'取消',preview_win.reject)
         buttons.addStretch()
@@ -287,7 +280,6 @@ def open_reply(d):
         previous=list(dialogue)
         current_draft=draft.text()
         style=coach.voice(store,i,rows,message) if chat else {}
-        engine=model.currentIndex()
         pictures=[r for r in rows if lessons.is_picture(r)]
         paths=boards.image_paths(store,i,pictures) if pictures else {}
         if chat: add_line('我',message or '请分析勾选的微信消息。')
@@ -295,19 +287,16 @@ def open_reply(d):
             context=lessons.read_pictures(rows,paths) if pictures else rows
             if chat:
                 data=coach.context(context,message,previous,examples,names,current_draft,style)
-                if engine:
-                    local=None
-                    if engine==1:
-                        try: local=coach.respond(data)
-                        except Exception: pass
-                        if local: data['千问初稿，需复核']=[local['reason'],local['reply']]
-                    return dict(preview=data,local=local)
-                return coach.respond(data)
-            if mode=='teach': result=lessons.learn(context,request)
-            else: result=lessons.infer(context,examples,public=has_public)
+                return dict(preview=data)
+            token=d.boards.token or cloud_key.load(store.home)
+            if not token:
+                raise RuntimeError('请先在「我的分身 → DeepSeek 设置」配置 DeepSeek API 密钥')
+            llm=boards.deepseek(token)
+            if mode=='teach': result=lessons.learn(context,request,llm=llm)
+            else: result=lessons.infer(context,examples,public=has_public,llm=llm)
             result['ocr']=[r['author']+'：'+r['body'] for r in context if 'marker' in r.keys()]
             return result
-        submit(run,'正在本机读取上下文…' if not chat or engine!=2 else '正在整理外发预览…',mode!='auto')
+        submit(run,'正在整理外发预览…' if chat else 'DeepSeek 正在分析…',mode!='auto')
 
     def finish():
         nonlocal referenced,idea
@@ -325,7 +314,7 @@ def open_reply(d):
             return
         if 'preview' in rule:
             note.setText('核对材料后再调用 DeepSeek。')
-            preview(rule['preview'],rule['local'])
+            preview(rule['preview'])
             return
         edit.clear()
         if rule.get('discussion'):
@@ -336,7 +325,6 @@ def open_reply(d):
             dialogue.append(turn)
             del dialogue[:-32]
             saved=coach.save_turn(store,i,turn)
-            if rule.get('first'): add_line('千问 · 初步分析',rule['first'])
             add_line(who,rule['reason'])
             if idea: add_line('习惯建议 · 尚未保存',idea)
             if rule['reply']:
@@ -358,7 +346,7 @@ def open_reply(d):
             add_line('我 · 教学',turns[-1])
             update_stats()
         if referenced: add_line('参考本会话教学',referenced['turns'][-1])
-        add_line('千问',rule['reason'])
+        add_line('DeepSeek',rule['reason'])
         show_draft(rule['reply'])
         draft.setCursorPosition(0)
         forget.setEnabled(bool(referenced or turns))
@@ -441,7 +429,7 @@ def open_reply(d):
     key=QShortcut(QKeySequence('Ctrl+Return'),edit)
     key.activated.connect(start)
     button(lower,'参考示范拟回复',lambda:start('infer'))
-    button(bar,'教千问并拟回复',lambda:start('teach'))
+    button(bar,'教助手并拟回复',lambda:start('teach'))
     forget=button(bar,'忘记这条示范',remove)
     bar.addStretch()
     use=button(bar,'放入回复框',transfer,True)

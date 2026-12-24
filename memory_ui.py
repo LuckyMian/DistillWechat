@@ -220,7 +220,8 @@ class Twin:
         d=self.d
         job=lesson(d.store,i,rid)
         if auto and job['actual']: return
-        ask=boards.deepseek(d.boards.token) if d.boards.cloud_enabled else None
+        token=d.boards.token or cloud_key.load(d.store.home)
+        ask=boards.deepseek(token) if token else None
         stamp=(self.version,d.generation,d.boards.epoch)
         self.running=True
         if not auto:

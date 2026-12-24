@@ -52,7 +52,7 @@
 
 「我的分身 → DeepSeek 设置」支持检测官方接口、加密保存和清除密钥。检测连接仅向 api.deepseek.com 请求模型列表，不发送会话。加密文件由 Windows 当前用户保护，保存在 %LOCALAPPDATA%\DistillWechatCredentials，与账号目录绑定，备份 ZIP 不含密钥。也可以通过 DEEPSEEK_API_KEY 环境变量提供。
 
-在「修改清单与个人任务」选择「DeepSeek 云端」并确认后，清单、个人任务和分身拟稿共用该接口。相关正文、上下文和参考信息会发往云端。未选择云端时，默认使用本机 Ollama，不会在本机模型失败时自动上传记录。
+「修改清单与个人任务」、清单教学、个人助手、材料分析和分身拟稿统一使用「DeepSeek 云端」。相关正文、上下文和参考信息会发往 api.deepseek.com，需先在「我的分身 → DeepSeek 设置」配置 API 密钥。
 
 ## 修改清单与个人任务
 

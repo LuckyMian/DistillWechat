@@ -142,6 +142,7 @@ class ReplyTest(unittest.TestCase):
                 d.next=float('inf')
                 d.lease=Mock()
                 d.work=lambda run,finish:finish(run())
+                d.boards.token='fake'
                 with patch('teaching_ui.knowledge.analyze',return_value=[['调大标题','待改','甲','','调大标题']]), \
                      patch('history_capture.Driver'),patch('wx_access.publish') as send:
                     for action in ('否','关闭','是'):

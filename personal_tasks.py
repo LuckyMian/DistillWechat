@@ -2,8 +2,6 @@
 import json
 import re
 
-import localai
-
 
 _QUOTE = re.compile(r'引用\s*[^\n]{1,60}?\s*的消息\s*[:：]|\n[-—]{3,}|\n\s*>')
 _PLACEHOLDER = re.compile(r'(?:图片|视频|语音|文件|表情|收到|谢谢|好的?|OK|1|在吗)[。！!？?]*', re.I)
@@ -78,7 +76,9 @@ def extract(rows, aliases, private, ask=None):
                   '举例：“请明天发我封面”true，“我来改”false，“发一下资料”true，“我到家了”false，'
                   '“帮我改下尺寸”true，“麻烦核对一下”true，“我改完了”false，“吃饭了吗”false。返回JSON。'
                   + json.dumps(data, ensure_ascii=False))
-        raw = ask(prompt, schema) if ask else localai.ask('qwen3:8b', prompt, schema=schema)
+        if ask is None:
+            raise RuntimeError('请先在「我的分身 → DeepSeek 设置」配置 DeepSeek API 密钥')
+        raw = ask(prompt, schema)
         flags = json.loads(raw)
         if (not isinstance(flags, dict) or flags.keys() != data.keys()
                 or any(type(v) is not bool for v in flags.values())):

@@ -103,8 +103,10 @@ class Composer:
         self.planning=True
         def run():
             try:
+                import cloud_key
+                token=d.boards.token or cloud_key.load(d.store.home)
                 batch=actions.bundle(rows,rules)
-                result=actions.plan(batch,rows[:-len(batch)],rules)
+                result=actions.plan(batch,rows[:-len(batch)],rules,boards.deepseek(token) if token else None)
             except Exception: result=None
             self.results.put((i,gen,rows[-1],rules,result))
         threading.Thread(target=run,daemon=True).start()

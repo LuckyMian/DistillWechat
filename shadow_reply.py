@@ -1,8 +1,6 @@
 """Draft a reply for review. Never send or treat a past answer as current facts."""
 import json
 import re
-
-import localai
 import wx_memory
 
 SCHEMA = {
@@ -169,7 +167,9 @@ def draft(rows, memories, ask=None, profile=''):
         custom=[m['风格'] for m in styles if generic(m['风格']) and relevant(m['风格'],intent)]
         schema={**SCHEMA,'properties':{**SCHEMA['properties'],'text':{
             'type':'string','enum':list(dict.fromkeys(custom+choices))}}}
-    raw=ask(prompt,schema) if ask else localai.ask('qwen3:8b',prompt,schema=schema)
+    if ask is None:
+        raise RuntimeError('请先在「我的分身 → DeepSeek 设置」配置 DeepSeek API 密钥')
+    raw=ask(prompt,schema)
     try:
         result=json.loads(raw)
     except (ValueError,TypeError):

@@ -14,7 +14,7 @@ import wx_memory as mem
 class TwinTest(unittest.TestCase):
     def test_assistant_follows_ocr_and_remembers_conversation_separately(self):
         from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QPlainTextEdit,QPushButton
+        from PySide6.QtWidgets import QDialog,QPlainTextEdit,QPushButton
         from desktop import Table
         import reply_coach as coach
         def click(text):
@@ -26,17 +26,22 @@ class TwinTest(unittest.TestCase):
         self.s.ingest(self.i,[('甲','在吗'),('我','在的')],'窗口 OCR')
         other=self.s.add('另一会话')
         mem.remember(self.s,other,'偏好','问候','另一会话的偏好')
-        with patch('context_reply_ui.threading') as threads,patch('localai.ask') as ask,patch(
-                'task_boards.deepseek') as cloud:
+        self.d.boards.token='fake'
+        with patch('context_reply_ui.threading') as threads,patch('task_boards.deepseek') as cloud:
             threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
             win=self.d.composer.handle()
             self.s.ingest(self.i,[('甲','项目开会吗 @小王 @小李')],'窗口 OCR')
             next(t for t in win.findChildren(QTimer) if t.interval()==1500).timeout.emit()
             self.assertEqual(win.findChild(Table).topLevelItemCount(),3)
-            ask.side_effect=['{"意图":"对话"}','消息末尾提到两个人。','你刚才说的是讨论分工。']
+            cloud.return_value.side_effect=[
+                '{"回答":"消息末尾提到两个人。","微信草稿":"","习惯建议":""}',
+                '{"回答":"你刚才说的是讨论分工。","微信草稿":"","习惯建议":""}']
             send('先讨论分工')
-            self.assertIn('小李',ask.call_args.args[1])
-            self.assertNotIn('另一会话的偏好',ask.call_args.args[1])
+            popup=next(p for p in win.findChildren(QDialog) if p.isVisibleTo(win))
+            click('确认发给 DeepSeek')
+            next(t for t in win.findChildren(QTimer) if t.interval()==100 and t.isActive()).timeout.emit()
+            self.assertIn('小李',cloud.return_value.call_args.args[0])
+            self.assertNotIn('另一会话的偏好',cloud.return_value.call_args.args[0])
             with patch('context_reply_ui.QInputDialog.getMultiLineText',return_value=('遇到多人点名先确认分工',True)):
                 click('记住习惯')
             self.assertEqual(len(mem.entries(self.s,self.i)),2)
@@ -44,12 +49,14 @@ class TwinTest(unittest.TestCase):
             win=self.d.composer.handle()
             click('清空勾选')
             send('我刚才说什么？')
-            self.assertIn('先讨论分工',str(ask.call_args.kwargs['messages']))
-            self.assertIn('遇到多人点名先确认分工',ask.call_args.args[1])
+            popup=next(p for p in win.findChildren(QDialog) if p.isVisibleTo(win))
+            click('确认发给 DeepSeek')
+            next(t for t in win.findChildren(QTimer) if t.interval()==100 and t.isActive()).timeout.emit()
+            self.assertIn('先讨论分工',cloud.return_value.call_args.args[0])
+            self.assertIn('遇到多人点名先确认分工',cloud.return_value.call_args.args[0])
             self.assertEqual(len(coach.thread(self.s,self.i)),2)
             self.assertFalse(coach.thread(self.s,other))
             self.assertFalse(self.d.composer.edit.text())
-            cloud.assert_not_called()
             with patch('context_reply_ui.confirm',return_value=True): click('清空对话')
             self.assertFalse(coach.thread(self.s,self.i))
             self.assertEqual(len(mem.entries(self.s,self.i)),2)
@@ -57,20 +64,18 @@ class TwinTest(unittest.TestCase):
 
     def test_assistant_dual_review_only_sends_edited_preview(self):
         from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QPlainTextEdit,QPushButton,QComboBox,QDialog,QLineEdit
+        from PySide6.QtWidgets import QDialog,QPlainTextEdit,QPushButton,QComboBox,QDialog,QLineEdit
         import reply_coach as coach
         self.s.ingest(self.i,[('甲','模拟原文要删除')],'窗口 OCR')
         def click(text):
             next(b for b in win.findChildren(QPushButton) if b.text()==text and b.isVisibleTo(win)).click()
         def finish():
             next(t for t in win.findChildren(QTimer) if t.interval()==100 and t.isActive()).timeout.emit()
-        with patch('context_reply_ui.threading') as threads,patch('localai.ask',
-                return_value='本机初步分析'),patch('task_boards.deepseek') as cloud:
+        with patch('context_reply_ui.threading') as threads,patch('task_boards.deepseek') as cloud:
             threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
             cloud.return_value.return_value='{"回答":"建议先确认","微信草稿":"确认下时间？","习惯建议":""}'
             self.d.boards.token='fake'
             win=self.d.composer.handle()
-            win.findChild(QComboBox).setCurrentIndex(1)
             click('分析消息')
             finish()
             cloud.assert_not_called()
@@ -79,12 +84,10 @@ class TwinTest(unittest.TestCase):
             self.assertFalse(coach.thread(self.s,self.i))
             cloud.assert_not_called()
             next(e for e in win.findChildren(QPlainTextEdit) if not e.isReadOnly()).setPlainText('帮我看看')
-            with patch('localai.ask',side_effect=['{"意图":"对话"}','先核对']):
-                click('发送给助手')
-                finish()
+            click('发送给助手')
+            finish()
             popup=next(p for p in win.findChildren(QDialog) if p.isVisibleTo(win))
             preview=popup.findChild(QPlainTextEdit)
-            self.assertIn('先核对',preview.toPlainText())
             preview.setPlainText('仅发送这一行')
             click('确认发给 DeepSeek')
             finish()
@@ -103,12 +106,12 @@ class TwinTest(unittest.TestCase):
         rows=[dict(id=1,author='甲',marker=marker,body='[图片识别文字]\n内存：48GB')]
         turns=['内存需要达到 48G，满足就回复通过，然后加上（本条内容由AI回复）']
         answers=[dict(reason='检查内存',reply='通过'),dict(reason='内存达标',applies=True,reply='通过')]
-        with patch('localai.ask',side_effect=[json.dumps(a) for a in answers]) as ask:
-            rule=lessons.learn(rows,turns)
+        ask=Mock(side_effect=[json.dumps(a) for a in answers])
+        rule=lessons.learn(rows,turns,llm=ask)
         self.assertEqual(rule['sample'],[['甲',marker]])
         self.assertEqual(rule['reply'],'通过（本条内容由AI回复）')
         for call in ask.call_args_list:
-            self.assertIn('已达到教学最低要求48GB',call.args[1])
+            self.assertIn('已达到教学最低要求48GB',call.args[0])
         self.assertEqual(lessons.checked_reply(dict(applies=True,reply=''),turns),'')
 
     def test_image_reply_rechecks_empty_legacy_example(self):
@@ -127,9 +130,12 @@ class TwinTest(unittest.TestCase):
         task_boards.save(self.s,self.i,state)
         answers=[dict(example=1,reason='配置单',reply='核对内存'),
                  dict(applies=True,reason='未达到要求',reply='内存只有32GB')]
+        self.d.boards.token='fake'
         with patch('context_reply_ui.threading') as threads,patch('vision.recognize',
                 return_value=[('RAM: 32 GB',.99,[]),('错误',.3,[])]) as ocr,patch(
-                'localai.ask',side_effect=[json.dumps(a) for a in answers]) as ask:
+                'task_boards.deepseek') as cloud:
+            ask=cloud.return_value
+            ask.side_effect=[json.dumps(a) for a in answers]
             threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
             win=self.d.composer.handle()
             timers=win.findChildren(QTimer)
@@ -139,9 +145,9 @@ class TwinTest(unittest.TestCase):
             self.assertEqual(win.findChild(QLineEdit).text(),'内存只有32GB（本条通过AI发送）')
             self.assertIn('RAM: 32 GB',next(e for e in win.findChildren(QPlainTextEdit) if e.isReadOnly()).toPlainText())
             for call in ask.call_args_list:
-                self.assertIn('RAM: 32 GB',call.args[1])
-                self.assertNotIn('错误',call.args[1])
-            self.assertIn('未达到教学最低要求48GB',ask.call_args.args[1])
+                self.assertIn('RAM: 32 GB',call.args[0])
+                self.assertNotIn('错误',call.args[0])
+            self.assertIn('未达到教学最低要求48GB',ask.call_args.args[0])
             win.reject()
         with self.assertRaisesRegex(ValueError,'采集大图'):
             lessons.read_pictures(rows,{})
@@ -156,13 +162,16 @@ class TwinTest(unittest.TestCase):
         self.s.ingest(self.i,[('甲','你好'),('甲','文山配楼.docx10.8M微信电脑版'),('甲','@云天明')],'窗口 OCR')
         def click(text):
             next(b for b in win.findChildren(QPushButton) if b.text()==text).click()
+        self.d.boards.token='fake'
         with patch('context_reply_ui.threading') as threads,patch('assistant_actions.deepseek') as cloud, \
-                patch('localai.ask',side_effect=[json.dumps(r) for r in [
+                patch('task_boards.deepseek') as api:
+            ask=api.return_value
+            ask.side_effect=[json.dumps(r) for r in [
                     dict(reason='点名并发文件',reply='已收到文件文山配楼.docx，稍后会查看'),
                     dict(回复='已收到文件文山配楼.docx，稍后会查看'),
                     dict(reason='符合',example=1,reply=''),
                     dict(reason='找到新文件',applies=True,reply='已收到'),
-                    dict(回复='已收到文件新版.pdf，稍后会查看')]]) as ask:
+                    dict(回复='已收到文件新版.pdf，稍后会查看')]]
             threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
             win=self.d.composer.handle()
             table=win.findChild(Table)
@@ -171,9 +180,9 @@ class TwinTest(unittest.TestCase):
             for n in (1,2): table.topLevelItem(n).setCheckState(0,Qt.Checked)
             edit=next(e for e in win.findChildren(QPlainTextEdit) if not e.isReadOnly())
             edit.setPlainText('这种@云天明就是找我，文件发给我的，可以回复 已收到文件xxx，稍后会查看')
-            click('教千问并拟回复')
+            click('教助手并拟回复')
             win.findChild(QTimer).timeout.emit()
-            self.assertNotIn('你好',ask.call_args.args[1])
+            self.assertNotIn('你好',ask.call_args.args[0])
             self.assertEqual(win.findChild(QLineEdit).text(),'已收到文件文山配楼.docx，稍后会查看（本条通过AI发送）')
             win.reject()
             self.s.ingest(self.i,[('乙','@云天明'),('乙','新版.pdf2.1MB微信电脑版')],'窗口 OCR')
@@ -187,7 +196,7 @@ class TwinTest(unittest.TestCase):
             click('放入回复框')
             self.assertEqual(self.d.composer.edit.text(),'已收到文件新版.pdf，稍后会查看（本条通过AI发送）')
             self.assertEqual(ask.call_count,5)
-            self.assertIn('新版.pdf',ask.call_args.args[1])
+            self.assertIn('新版.pdf',ask.call_args.args[0])
             cloud.assert_not_called()
 
     def test_teaching_is_never_prefixed_to_quoted_reply(self):
@@ -196,14 +205,13 @@ class TwinTest(unittest.TestCase):
         intro='@云天明 就是找我 这个跟着发的文件明显是发给我的 这里就回复 '
         turns=[intro+'“收到文件xxxx，我稍后会查看文件并回复（本条消息来自AI）”']
         rows=[dict(id=n,author='筷子',body=b) for n,b in enumerate(['文山配楼.docx10.8M微信电脑版','@云天明'])]
-        with patch('localai.ask',return_value=json.dumps({'1':'文山配楼.docx'})) as ask:
-            reply=a.draft(rows,turns)
-            self.assertEqual(reply,'收到文件文山配楼.docx，我稍后会查看文件并回复（本条消息来自AI）')
-            self.assertNotIn('就是找我',ask.call_args.args[1])
-            self.assertEqual(a.clean_reply(intro+reply,turns),'')
-        with patch('localai.ask',return_value=json.dumps({'1':'上次文件.docx'})):
-            self.assertEqual(a.draft(rows,turns),'')
-        self.assertEqual(a.draft(rows,['对方着急时就回「我确认后告诉你」']),'我确认后告诉你')
+        ask=Mock(return_value=json.dumps({'1':'文山配楼.docx'}))
+        reply=a.draft(rows,turns,llm=ask)
+        self.assertEqual(reply,'收到文件文山配楼.docx，我稍后会查看文件并回复（本条消息来自AI）')
+        self.assertNotIn('就是找我',ask.call_args.args[0])
+        self.assertEqual(a.clean_reply(intro+reply,turns),'')
+        self.assertEqual(a.draft(rows,turns,llm=Mock(return_value=json.dumps({'1':'上次文件.docx'}))),'')
+        self.assertEqual(a.draft(rows,['对方着急时就回「我确认后告诉你」'],llm=ask),'我确认后告诉你')
         self.assertEqual(a.quoted(['不要回复“可以”']),'')
         self.assertEqual(a.quoted(['不要回复“可以”，改成“我看看”']),'我看看')
 
@@ -221,18 +229,17 @@ class TwinTest(unittest.TestCase):
             dict(example=0,reason='问题已经明确',reply='不应显示'),
             dict(example=1,reason='可能相似',reply=''),
             dict(applies=False,reason='已经解决',reply='不应显示')]
-        with patch('localai.ask',side_effect=[json.dumps(r) for r in answers]) as ask:
-            rule=lessons.learn(rows('效果不太行'),['问哪里不好','只问构图还是材质'])
-            current=rows('这个渲染有点怪','你能优化下吗')
-            result=lessons.infer(current,[rule],public=True)
-            self.assertEqual(result['reply'],'是构图还是材质？')
-            self.assertIs(result['source'],rule)
-            self.assertIn('只问构图还是材质',ask.call_args.args[1])
-            self.assertFalse(lessons.infer(rows('构图太挤了'),[rule])['reply'])
-            self.assertFalse(lessons.infer(rows('算了','改好了'),[rule])['reply'])
-        with patch('localai.ask',return_value=json.dumps(dict(reason='只需要知道',reply=''))):
-            silent=lessons.learn(rows('仅供参考'),['无需回复'])
-            self.assertEqual(silent['reply'],'')
+        ask=Mock(side_effect=[json.dumps(r) for r in answers])
+        rule=lessons.learn(rows('效果不太行'),['问哪里不好','只问构图还是材质'],llm=ask)
+        current=rows('这个渲染有点怪','你能优化下吗')
+        result=lessons.infer(current,[rule],public=True,llm=ask)
+        self.assertEqual(result['reply'],'是构图还是材质？')
+        self.assertIs(result['source'],rule)
+        self.assertIn('只问构图还是材质',ask.call_args.args[0])
+        self.assertFalse(lessons.infer(rows('构图太挤了'),[rule],llm=ask)['reply'])
+        self.assertFalse(lessons.infer(rows('算了','改好了'),[rule],llm=ask)['reply'])
+        silent=lessons.learn(rows('仅供参考'),['无需回复'],llm=Mock(return_value=json.dumps(dict(reason='只需要知道',reply=''))))
+        self.assertEqual(silent['reply'],'')
 
     def test_portable_library(self):
         import reply_library as lib
@@ -258,10 +265,10 @@ class TwinTest(unittest.TestCase):
             self.assertEqual(lib.merge_personal(saved,private),0)
             self.assertEqual(saved[0]['ids'],[])
             self.assertEqual(saved[0]['turns'],example['turns'])
-            with patch('localai.ask',return_value=json.dumps(dict(example=1,reason='约时间',reply='下午几点？'))):
-                result=lessons.infer([dict(body='下午方便开会吗',author='甲')],[],public=True)
-                self.assertEqual(result['public'],item)
-                self.assertEqual(result['reply'],'下午几点？')
+            ask=Mock(return_value=json.dumps(dict(example=1,reason='约时间',reply='下午几点？')))
+            result=lessons.infer([dict(body='下午方便开会吗',author='甲')],[],public=True,llm=ask)
+            self.assertEqual(result['public'],item)
+            self.assertEqual(result['reply'],'下午几点？')
             from reply_library_ui import open_library
             from PySide6.QtWidgets import QComboBox,QLineEdit,QListWidget,QPlainTextEdit
             win=open_library(self.root,self.s,self.i,lambda:None)
@@ -286,7 +293,8 @@ class TwinTest(unittest.TestCase):
         self.assertEqual(len(self.d.entries.selectedItems()),2)
         answer=dict(tool=a.CLI,goal='判断用途',why='仅点名时收纳',collect=True,
                     addressed=True,aliases=['云天明'],detail='配楼建模照片')
-        with patch('action_ui.threading') as threads,patch('localai.ask',return_value=json.dumps(answer)):
+        self.d.boards.token='test'
+        with patch('action_ui.threading') as threads,patch('task_boards.deepseek',return_value=Mock(return_value=json.dumps(answer))):
             threads.Thread.side_effect=lambda target,daemon:Mock(start=target)
             win=action_ui.open_action(self.d)
             timer=win.findChild(QTimer)
@@ -296,7 +304,7 @@ class TwinTest(unittest.TestCase):
             edit=win.findChildren(QPlainTextEdit)[1]
             for msg in ('@我就收纳，交给DeepSeek','欧阳老师也是我'):
                 edit.setPlainText(msg)
-                click('教千问 / 继续纠正')
+                click('教助手 / 继续纠正')
                 timer.timeout.emit()
             click('记住处理方式')
             file=self.s.home/'测试.docx'
@@ -318,7 +326,7 @@ class TwinTest(unittest.TestCase):
         self.assertEqual(a.bundle(batch,rules),batch)
         self.assertEqual(a.plan(batch,[],rules)['tool'],a.CLI)
         batch[1]['body']='@云天明明'
-        self.assertEqual(a.plan(batch,[],rules)['tool'],a.LOCAL)
+        self.assertEqual(a.plan(batch,[],rules)['tool'],a.API)
         batch[1].update(body='@云天明',author='丙')
         self.assertEqual(a.bundle(batch,rules),batch[-1:])
         batch[0].update(stamp='2026-01-01 10:00')
@@ -360,12 +368,11 @@ class TwinTest(unittest.TestCase):
     def test_assistant_boundaries(self):
         import assistant_actions as a
         job=dict(target='怎么改',memories=[],profile='',rows=[])
-        with patch('localai.ask',return_value='{"text":"标题改蓝色，对吗？"}') as ask:
-            self.assertIn('蓝色',a.compose(job,'核对修改','','怎么改','改成蓝色')['text'])
-            self.assertIn('改成蓝色',ask.call_args.args[1])
-        with patch('localai.ask',return_value='{"tool":"shell","goal":"x","why":"y"}'):
-            with self.assertRaises(ValueError):
-                a.plan([dict(id=1,body='hello',author='甲')],[],[])
+        ask=Mock(return_value='{"text":"标题改蓝色，对吗？"}')
+        self.assertIn('蓝色',a.compose(job,'核对修改','','怎么改','改成蓝色',ask)['text'])
+        self.assertIn('改成蓝色',ask.call_args.args[0])
+        with self.assertRaises(ValueError):
+            a.plan([dict(id=1,body='hello',author='甲')],[],[],Mock(return_value='{"tool":"shell","goal":"x","why":"y"}'))
         with patch('assistant_actions.cli',return_value='dsh'),patch('subprocess.run',return_value=Mock(returncode=0,stdout='ok')) as run:
             self.assertEqual(a.deepseek('private text','test'),'ok')
             self.assertEqual(run.call_args.kwargs['input'],'private text')

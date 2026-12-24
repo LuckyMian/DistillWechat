@@ -168,6 +168,7 @@ class ChecklistDelivery(unittest.TestCase):
         d.running=True
         d.lease=Mock()
         panel=d.boards
+        panel.token='fake'
         boards.save(d.store,self.i,{'publish':self.name})
         def inline(run,finish): finish(run())
         d.work=inline

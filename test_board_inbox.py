@@ -27,25 +27,21 @@ class BoardInbox(unittest.TestCase):
         knowledge.teach(state,rows[3],'图片修改','补齐假山模型')
         boards.save(self.store,i,state)
         job=boards.plan(self.store,i,True)
-        with patch('localai.ask',side_effect=AssertionError):
-            items,_=boards.run(job)
+        items,_=boards.run(job,ask=lambda *a,**k:(_ for _ in ()).throw(AssertionError('should not call model')))
         self.assertEqual(items,state['items'])
         self.assertEqual([r[1] for r in items],['完成','待改','待改'])
         self.assertEqual(items[0][3],'乙')
         self.assertFalse(boards.commit(self.store,job,(items,[])))
         self.store.ingest(i,[('甲','新模型今天能处理完吗')],'窗口 OCR')
-        with patch('localai.ask',return_value='{"修改":[]}') as local:
-            boards.run(boards.plan(self.store,i))
-            self.assertEqual(local.call_args.args[0],'qwen3:8b')
-            self.assertIn('交付问句是需求',local.call_args.args[1])
-            examples=json.loads(local.call_args.args[1].splitlines()[0])
-            self.assertNotIn('补齐假山模型',str(examples))
+        from unittest.mock import Mock
+        llm=Mock(return_value='{"修改":[]}')
+        boards.run(boards.plan(self.store,i),ask=llm)
+        self.assertIn('交付问句是需求',llm.call_args.args[0])
+        examples=json.loads(llm.call_args.args[0].splitlines()[0])
+        self.assertNotIn('补齐假山模型',str(examples))
         other=self.store.add('其他群',boards.INTERNAL)
         self.store.ingest(other,[('甲','新模型今天能处理完吗')],'窗口 OCR')
         self.assertFalse(boards.plan(self.store,other)['lessons'])
-        with patch('localai.ask',return_value='{"修改":[]}') as cloud:
-            boards.run(boards.plan(self.store,i),ask=cloud)
-            self.assertNotIn('交付问句是需求',cloud.call_args.args[0])
 
     def test_teaching_corrections(self):
         import context_knowledge as knowledge
@@ -73,9 +69,8 @@ class BoardInbox(unittest.TestCase):
         job['images']={r['id']:'sample' for r in job['selected'][-2:]}
         output=json.dumps({'修改':[{'消息':n,'要求':text,'替换编号':0} for n,text in
             [(1,'交付新的建筑模型')]]})
-        with patch('context_knowledge.annotation',side_effect=['缺少入口模型','缺少假山模型']), \
-                patch('localai.ask',return_value=output):
-            items,_=boards.run(job)
+        with patch('context_knowledge.annotation',side_effect=['缺少入口模型','缺少假山模型']):
+            items,_=boards.run(job,ask=lambda *a,**k:output)
         self.assertEqual([it[1] for it in items],['完成','待改','待改'])
         self.assertIn('今天下班前',items[0][0])
         self.assertEqual(items[2][0],'缺少假山模型')
@@ -107,8 +102,9 @@ class BoardInbox(unittest.TestCase):
             lesson,=state['lessons'].values()
             self.assertEqual(list(lesson['sources'].values()),['入口标牌','改成蓝色'])
             self.assertEqual(len(state['items']),1)
-            with patch('localai.ask',return_value='{"修改":[]}') as ask:
-                items,_=boards.run(boards.plan(desk.store,i,True))
+            from unittest.mock import Mock
+            ask=Mock(return_value='{"修改":[]}')
+            items,_=boards.run(boards.plan(desk.store,i,True),ask=ask)
             self.assertEqual(items,state['items'])
             self.assertEqual(ask.call_count,1)
             buttons['移除教学和对应登记'].click()

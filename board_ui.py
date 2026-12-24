@@ -24,12 +24,12 @@ class Boards:
         self.results=queue.Queue()
         self.active=None
         self.epoch=0
-        self.cloud_enabled=False
+        self.cloud_enabled=True
         page=panel()
         d.tabs.addTab(page.container,'修改清单与个人任务')
         options=panel(page,True)
         self.auto=check(options,'监控时自动整理',d.store.pref('board_auto','1')=='1',self.configure)
-        self.model=combo(options,['本机千问 8B','DeepSeek 云端'],'本机千问 8B',self.cloud)
+        self.model=combo(options,['DeepSeek 云端'],'DeepSeek 云端',self.cloud)
         self.token=os.getenv('DEEPSEEK_API_KEY','')
         self.names=QLineEdit(d.store.pref('my_names'))
         self.names.setPlaceholderText('我的微信昵称、群名片（逗号分隔）')
@@ -103,9 +103,7 @@ class Boards:
             self.epoch+=1
             self.token=''
             field.clear()
-            self.cloud_enabled=False
-            self.model.setCurrentIndex(0)
-            note.setText('已清除本账号加密文件，已切回本地。环境变量未改动。')
+            note.setText('已清除本账号加密文件。环境变量未改动。')
         button(bar,'检测连接',test)
         button(bar,'加密保存',save,True)
         button(bar,'清除已存密钥',clear)
@@ -114,19 +112,12 @@ class Boards:
     def cloud(self,_):
         self.epoch+=1
         self.outbox.clear()
-        self.cloud_enabled=False
-        if not self.model.currentIndex(): return
-        if not confirm('启用 DeepSeek','本次运行将向 DeepSeek 官方接口发送需分析的群消息、发言人、清单、私聊任务候选，以及拟稿使用的上下文、风格和相关记忆。确定可以外发并启用？'):
-            self.model.setCurrentIndex(0)
-            return
+        self.cloud_enabled=True
         self.token=cloud_key.load(self.d.store.home) or self.token
         if not self.token:
             key,ok=QInputDialog.getText(self.d.root,'DeepSeek','API 密钥（仅本次运行使用）',QLineEdit.Password)
-            if not ok or not key.strip():
-                self.model.setCurrentIndex(0)
-                return
-            self.token=key.strip()
-        self.cloud_enabled=True
+            if ok and key.strip():
+                self.token=key.strip()
         self.epoch+=1
 
     def begin(self):
@@ -279,7 +270,12 @@ class Boards:
         if not job:
             self.note.setText('没有可整理的正文。请核对会话分类、昵称或先补采历史。')
             return
-        ask=boards.deepseek(self.token) if self.cloud_enabled else None
+        token=self.token or cloud_key.load(d.store.home)
+        if not token:
+            self.note.setText('请先在「我的分身 → DeepSeek 设置」配置 DeepSeek API 密钥')
+            return
+        self.token=token
+        ask=boards.deepseek(token)
         self.active=(job,d.generation,self.epoch,may_send)
         self.note.setText('正在整理修改意见与个人任务…')
         def run():

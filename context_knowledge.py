@@ -4,11 +4,9 @@ import re
 import time
 from pathlib import Path
 
-import localai
 import revisions
 from chat_media import marker_key
 
-MODEL='qwen3:8b'
 KINDS=('需求','完成回复','图片修改','忽略')
 
 
@@ -117,7 +115,9 @@ def examples(lessons,text):
     return [[parent(l)[:160],l['text'][:160],l['kind'],l['answer'],l['reason'][:160]] for l in matches]
 
 
-def analyze(items,rows,job,previous):
+def analyze(items,rows,job,previous,ask=None):
+    if ask is None:
+        raise RuntimeError('请先在「我的分身 → DeepSeek 设置」配置 DeepSeek API 密钥')
     lessons=job['lessons']
     owners=source_index(lessons)
     items=[list(it) for it in items]
@@ -128,11 +128,11 @@ def analyze(items,rows,job,previous):
         nonlocal items
         if not pending: return
         examples_used=examples(lessons,' '.join(t for _,t in pending))
-        def ask(prompt,schema):
+        def call(prompt,schema):
             extra=json.dumps({'本群教学案例（仅供参考，不能当作新任务）':examples_used,
                               '上文（不重复提取）':context[-3:]},ensure_ascii=False)
-            return localai.ask(MODEL,extra+'\n以上是背景，不编号，不可输出。只按下方新消息自带的序号提取。\n'+prompt,schema=schema)
-        items=revisions.update(items,pending,ask=ask,corrections=corrections,
+            return ask(extra+'\n以上是背景，不编号，不可输出。只按下方新消息自带的序号提取。\n'+prompt,schema)
+        items=revisions.update(items,pending,ask=call,corrections=corrections,
                                previous=context[-1] if context else '')
         context.extend(t for _,t in pending)
         pending.clear()

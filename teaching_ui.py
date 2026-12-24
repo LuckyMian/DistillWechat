@@ -4,6 +4,7 @@ import threading
 from PySide6.QtCore import QTimer,Qt,QSignalBlocker
 from PySide6.QtWidgets import QComboBox,QLineEdit,QPlainTextEdit,QAbstractItemView
 
+import cloud_key
 from chat_media import marker_key
 import context_knowledge as knowledge
 from desktop import Table,button,combo,dialog,label,panel
@@ -43,13 +44,17 @@ def show_context(d,send):
         note.setText('没有可整理的正文或图片，请先补采历史。')
         return win
     rows=job['selected']
-    note.setText(f'本机千问 8B 正在整理最近 {len(rows)} 条正文和图片…')
+    note.setText(f'DeepSeek 正在整理最近 {len(rows)} 条正文和图片…')
     result=queue.Queue()
     def run():
         try:
+            token=d.boards.token or cloud_key.load(d.store.home)
+            if not token:
+                raise RuntimeError('请先在「我的分身 → DeepSeek 设置」配置 DeepSeek API 密钥')
+            ask=boards.deepseek(token)
             items=[]
             for n in range(0,len(rows),12):
-                items=knowledge.analyze(items,rows[n:n+12],job,rows[max(0,n-3):n])
+                items=knowledge.analyze(items,rows[n:n+12],job,rows[max(0,n-3):n],ask=ask)
             result.put((revisions.render(items),None))
         except Exception as exc:
             result.put(('',str(exc)[:150]))
@@ -85,7 +90,7 @@ def open_lessons(board):
         return
     if chat['cat']!=boards.INTERNAL:
         return open_action(d)
-    win,layout=dialog(d.root,'教千问 8B · '+chat['name'])
+    win,layout=dialog(d.root,'清单教学 · '+chat['name'])
     win.resize(940,650)
     title=panel(layout,True)
     label(title,'本群上下文知识库','heading',1)
@@ -231,10 +236,10 @@ def open_lessons(board):
                             if set(l.get('sources',{k:l['text']}))<=selected}
         job['images']=boards.image_paths(store,i,batch)
         reply=queue.Queue()
-        result,body=dialog(win,'本机千问 8B · 上下文试读')
+        result,body=dialog(win,'DeepSeek · 上下文试读')
         result.resize(670,460)
         scope='仅试读已选' if explicit else '截至所选消息的最近'
-        label(body,f'{scope} {len(batch)} 条消息 · 已教内容按你的标注处理，其他消息由本地模型判断。')
+        label(body,f'{scope} {len(batch)} 条消息 · 已教内容按你的标注处理，其他消息由 DeepSeek 判断。')
         output=QPlainTextEdit()
         output.setReadOnly(True)
         output.setPlainText('正在读取标注和上下文…')
@@ -242,9 +247,13 @@ def open_lessons(board):
         label(body,'试读不修改清单，也不会发到群里。')
         def run():
             try:
+                token=d.boards.token or cloud_key.load(store.home)
+                if not token:
+                    raise RuntimeError('请先在「我的分身 → DeepSeek 设置」配置 DeepSeek API 密钥')
+                ask=boards.deepseek(token)
                 items=[]
                 for n in range(0,len(batch),12):
-                    items=knowledge.analyze(items,batch[n:n+12],job,batch[max(0,n-3):n])
+                    items=knowledge.analyze(items,batch[n:n+12],job,batch[max(0,n-3):n],ask=ask)
                 reply.put(revisions.render(items) or '未识别出可登记的需求。')
             except Exception as exc:
                 reply.put('试读失败 · '+str(exc)[:150])

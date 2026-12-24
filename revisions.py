@@ -2,8 +2,6 @@
 import json
 import re
 
-import localai
-
 FIELDS = {'消息': 'integer', '要求': 'string', '替换编号': 'integer'}
 SCHEMA = {'type': 'object', 'properties': {'修改': {'type': 'array', 'items': {
     'type': 'object', 'properties': {k: {'type': v} for k, v in FIELDS.items()},
@@ -82,7 +80,9 @@ def proposals(items, rows, ask):
     records=schema['properties']['修改']
     records['maxItems']=min(20,len(rows)*2)
     records['items']['properties']['要求']['maxLength']=60
-    raw = ask(prompt,schema) if ask else localai.ask('qwen3:8b',prompt,schema=schema)
+    if ask is None:
+        raise RuntimeError('请先在「我的分身 → DeepSeek 设置」配置 DeepSeek API 密钥')
+    raw = ask(prompt,schema)
     data=json.loads(raw)
     if not isinstance(data,dict) or not isinstance(data.get('修改'),list):
         raise ValueError('模型清单格式异常')

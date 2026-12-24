@@ -50,7 +50,7 @@ def open_action(d,selected=None,parent=None):
     row.addWidget(goal,1)
     why=QLineEdit()
     why.setMaxLength(300)
-    why.setPlaceholderText('遇到什么情况应这样处理？可以改写千问的判断依据')
+    why.setPlaceholderText('遇到什么情况应这样处理？可以改写判断依据')
     layout.addWidget(why)
     detail=QLineEdit()
     detail.setPlaceholderText('仅本次的看图说明，例如「配楼照片，供 3D 建模参考」 · 会出现在分析预览中')
@@ -67,7 +67,7 @@ def open_action(d,selected=None,parent=None):
     teaching=panel(layout,True)
     instruction=QPlainTextEdit()
     instruction.setFixedHeight(70)
-    instruction.setPlaceholderText('教千问 · 例如：@云天明、欧阳老师都是叫我。前面的文件是给我的，先收纳，再用 DeepSeek 判断用途。可以继续纠正。')
+    instruction.setPlaceholderText('教助手 · 例如：@云天明、欧阳老师都是叫我。前面的文件是给我的，先收纳，再用 DeepSeek 判断用途。可以继续纠正。')
     teaching.addWidget(instruction,1)
     collect=QCheckBox('收纳到本会话附件')
     collect.setVisible(bool(actions.documents(selected)))
@@ -76,7 +76,7 @@ def open_action(d,selected=None,parent=None):
     draft.setPlaceholderText('可编辑回复草稿')
     draft.hide()
     layout.addWidget(draft)
-    note=label(layout,'千问正在本机判断任务…')
+    note=label(layout,'DeepSeek 正在判断任务…')
     note.setWordWrap(True)
     bar=panel(layout,True)
     docs=actions.documents(selected)
@@ -104,6 +104,11 @@ def open_action(d,selected=None,parent=None):
         else: done(value)
     timer.timeout.connect(poll)
     preview=[]
+    def llm():
+        token=d.boards.token or cloud_key.load(d.store.home)
+        if not token:
+            raise RuntimeError('请先在「我的分身 → DeepSeek 设置」配置 DeepSeek API 密钥')
+        return boards.deepseek(token)
     def update():
         draft.hide()
         follow.hide()
@@ -111,27 +116,27 @@ def open_action(d,selected=None,parent=None):
         execute_button.setText('执行任务')
         mode=tool.currentText()
         scope='本会话相似消息'
-        if docs and mode in (actions.LOCAL,actions.CLI): scope='本会话后续 Word 附件'
+        if docs and mode in (actions.API,actions.CLI): scope='本会话后续 Word 附件'
         if learning.get('addressed'): scope+=' · 仅点名 '+ ' / '.join(learning['aliases'])
         explain.setText('保存后用于'+scope+'。'+('DeepSeek 只接收任务、文字和 OCR，看不到原图。云端调用前需核对预览。'
-            if mode==actions.CLI else '本机处理，结果不会自动发送。'))
+            if mode in (actions.API,actions.CLI) else '结果不会自动发送。'))
         use.setEnabled(False)
     def transcript():
-        output.setPlainText(text+'\n\n'+'\n\n'.join('我：'+t['我']+'\n千问：'+t['千问'] for t in dialogue))
+        output.setPlainText(text+'\n\n'+'\n\n'.join('我：'+t['我']+'\n助手：'+t['助手'] for t in dialogue))
         output.verticalScrollBar().setValue(output.verticalScrollBar().maximum())
     def teach():
         message=instruction.toPlainText().strip()
         if not message or not current(): return
         turns=dialogue+[{'我':message}]
         def understood(result):
-            dialogue.append({'我':message,'千问':result['why']+' → '+result['tool']+' · '+result['goal']+
+            dialogue.append({'我':message,'助手':result['why']+' → '+result['tool']+' · '+result['goal']+
                 '（本人称呼：'+('、'.join(result['aliases']) or '未指定')+'）'})
             instruction.clear()
             ready(dict(result,dialogue=list(dialogue)))
             note.setText('可继续补充，确认理解后点「记住处理方式」。章北海和飞书尚未接入。')
-        note.setText('千问正在本机理解你的描述…')
-        worker(lambda:actions.interpret(selected,turns),understood)
-    learn=button(teaching,'教千问 / 继续纠正',teach,True)
+        note.setText('DeepSeek 正在理解你的描述…')
+        worker(lambda:actions.interpret(selected,turns,llm()),understood)
+    learn=button(teaching,'教助手 / 继续纠正',teach,True)
     def ready(result):
         if 'dialogue' in result:
             learning.update(result)
@@ -140,7 +145,7 @@ def open_action(d,selected=None,parent=None):
                 detail.setText(result.get('detail',''))
             else:
                 dialogue[:]=[{'我':'沿用本会话示范，我的称呼有：'+'、'.join(result['aliases']),
-                              '千问':result['tool']+' · '+result['goal']}]
+                              '助手':result['tool']+' · '+result['goal']}]
                 learning.update(dialogue=list(dialogue),detail='')
             collect.setChecked(result['collect'])
             transcript()
@@ -153,7 +158,7 @@ def open_action(d,selected=None,parent=None):
         if not current(): return
         state=boards.settings(d.store,i)
         if instruction.toPlainText().strip():
-            note.setText('请先点「教千问 / 继续纠正」让千问理解输入')
+            note.setText('请先点「教助手 / 继续纠正」让助手理解输入')
             return
         if (collect.isChecked() or detail.text()) and not learning:
             learning.update(aliases=[],addressed=False,dialogue=[])
@@ -193,11 +198,11 @@ def open_action(d,selected=None,parent=None):
         token=''
         if mode==actions.CLI:
             if not actions.cli():
-                note.setText('未找到 dsh，请安装 DeepSeek Harness 或改选千问')
+                note.setText('未找到 dsh，请安装 DeepSeek Harness 或改选 DeepSeek API 分析材料')
                 return
             token=d.boards.token or cloud_key.load(d.store.home)
             if not token:
-                note.setText('未配置 DeepSeek API 密钥。可在「我的分身 → DeepSeek 设置」配置，或改选千问 8B 分析材料。')
+                note.setText('未配置 DeepSeek API 密钥。可在「我的分身 → DeepSeek 设置」配置。')
                 return
             if not reviewed:
                 preview.append(material)
@@ -209,7 +214,7 @@ def open_action(d,selected=None,parent=None):
                 return
         task=goal.text()
         note.setText('正在分析材料…')
-        worker(lambda:actions.analyze(task,material,mode,token),show)
+        worker(lambda:actions.analyze(task,material,mode,token,None if mode==actions.CLI else llm()),show)
     def compose(result=''):
         try: job=lesson(d.store,i,ids[-1])
         except ValueError as e:
@@ -222,7 +227,7 @@ def open_action(d,selected=None,parent=None):
             draft.show()
             use.setEnabled(bool(draft.text()))
             note.setText(value['reason'])
-        worker(lambda:actions.compose(job,task,reason,text,result),drafted)
+        worker(lambda:actions.compose(job,task,reason,text,result,llm()),drafted)
     def execute():
         if not current(): return
         if instruction.toPlainText().strip():
@@ -232,8 +237,8 @@ def open_action(d,selected=None,parent=None):
         follow.hide()
         mode=tool.currentText()
         use.setEnabled(False)
-        if docs and collect.isChecked() and mode not in (actions.LOCAL,actions.CLI):
-            note.setText('收纳 Word 附件请选择千问或 DeepSeek 分析材料，或取消勾选收纳')
+        if docs and collect.isChecked() and mode not in (actions.API,actions.CLI):
+            note.setText('收纳 Word 附件请选择 DeepSeek 分析材料，或取消勾选收纳')
             return
         if mode in (actions.PASS,actions.REVIEW):
             note.setText('已跳过，无需回复' if mode==actions.PASS else '请人工核对，未调用外部工具')
@@ -249,15 +254,16 @@ def open_action(d,selected=None,parent=None):
         elif mode==actions.BOARD:
             job=boards.plan(d.store,i,True)
             if not job or not job['project']:
-                note.setText('项目清单仅支持内部项目群，可改用千问分析材料')
+                note.setText('项目清单仅支持内部项目群，可改用 DeepSeek API 分析材料')
                 return
             batch=selected if len(ids)>1 else previous+selected
             job['images']=boards.image_paths(d.store,i,batch)
             note.setText('整理需求和完成依据…')
             def organize():
                 items=[]
+                ask=llm()
                 for n in range(0,len(batch),12):
-                    items=context_knowledge.analyze(items,batch[n:n+12],job,batch[max(0,n-3):n])
+                    items=context_knowledge.analyze(items,batch[n:n+12],job,batch[max(0,n-3):n],ask=ask)
                 return revisions.render(items)
             worker(organize,show)
         elif not docs: material_ready(text)
@@ -357,5 +363,5 @@ def open_action(d,selected=None,parent=None):
         d.composer.suggestions.pop(i,None)
         d.composer.select(d.store.chat(i))
     else:
-        worker(lambda:actions.plan(selected,previous,rules),ready)
+        worker(lambda:actions.plan(selected,previous,rules,None if docs else llm()),ready)
     return win
