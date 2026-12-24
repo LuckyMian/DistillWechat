@@ -18,12 +18,17 @@ import history_capture as history
 from window_lease import Lease
 import localai
 from categories import PROJECTS, matches as matches_category
+from feishu_push import FeishuPusher
 
 
 class Desk:
     def __init__(self,root,home,lease_factory=Lease):
         self.root=root
         self.store=Store(home)
+        self.pusher=FeishuPusher(self.store.home)
+        if self.store.pref('feishu_push:enabled','0')=='1':
+            self.pusher.start()
+        self.root.destroyed.connect(lambda *_: self.pusher.stop())
         self.current=None
         self.running=self.busy=False
         self.brief_pending=False
@@ -368,6 +373,7 @@ class Desk:
 
     def ingest(self,i,text,src='手动'):
         n=self.store.ingest(i,text,src)
+        if n: self.pusher.notify()
         self.store.report(i)
         self.details()
         self.status(f'新增 {n} 条，已跳过重复或空白内容')
@@ -796,6 +802,7 @@ class Desk:
             count,saved=self.store.store_capture(i,text,clips,bool(model))
             if saved: self.large_images.pop(i,None)
             if count or saved:
+                if count: self.pusher.notify()
                 self.store.report(i)
                 self.details()
             if failed: state+=' · 视觉筛选失败，已跳过未审核图片'
@@ -823,6 +830,7 @@ class Desk:
         if not text or not self.store.chat(chat_id): return 0
         count=self.store.ingest(chat_id,[('我',text)],'窗口 OCR')
         if count:
+            self.pusher.notify()
             self.store.report(chat_id)
             if chat_id==self.current: self.details()
         return count
@@ -957,7 +965,9 @@ class Desk:
                 msg=f'{where} · 识别 {total} 条 · 新增或更新 {count} 条'
                 if images: msg+=f' · 图片 {images} 张（新增 {n}，已有 {images-n}）'
             for i in copied: self.store.report(i)
-            if copied: self.details()
+            if copied:
+                self.pusher.notify()
+                self.details()
             if ai_failed: msg+=' · 视觉模型失败，已跳过未审核图片'
             if image_warnings: msg+=' · '+image_warnings[0]
             summary=f'疑似未读 {len(marked)} · {msg} · 目录异常 {warnings}'
@@ -1068,6 +1078,7 @@ def main():
                 qt.processEvents()
                 assert app.tabs.count()==1
                 assert app.entries.topLevelItemCount()>=1
+                app.pusher.stop()
                 app.store.db.close()
                 root.close()
             if '--frame' in sys.argv:
