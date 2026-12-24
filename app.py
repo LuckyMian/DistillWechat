@@ -57,27 +57,34 @@ class Desk:
         painter.drawEllipse(3,3,10,10)
         painter.end()
         self.unread_icon=QIcon(dot)
-        from reply_ui import Composer
-        self.composer=Composer(self)
-        from board_ui import Boards
-        self.boards=Boards(self)
-        from memory_ui import Twin
-        self.twin=Twin(self)
-        from dafeiyu_ui import DaFeiYuController
-        self.dafeiyu=DaFeiYuController(self)
+        class _Flag:
+            def __init__(self, store, key, default):
+                self._store, self._key, self._default = store, key, default
+            def isChecked(self):
+                return self._store.pref(self._key, self._default) == '1'
+            def setChecked(self, val):
+                self._store.set(self._key, str(int(bool(val))))
+        class _Value:
+            def __init__(self, store, key, default):
+                self._store, self._key, self._default = store, key, default
+            def currentText(self):
+                return self._store.pref(self._key, self._default)
+        self.discover = _Flag(self.store, 'auto_list', '1')
+        self.patrol = _Flag(self.store, 'patrol', '0')
+        self.pics = _Flag(self.store, 'preview', '1')
+        self.delay = _Value(self.store, 'seconds', '2')
+        self.depth = _Value(self.store, 'depth', '6')
         self.thumbnails={}
         self._nudged=False
         self.tick_timer=QTimer(root)
         self.tick_timer.setInterval(600)
         self.tick_timer.timeout.connect(self.tick)
         self.refresh()
-        self.status('监控时可双向联动会话。选择聊天可能标为已读。')
+        self.status('纯 OCR 采集模式 · 只保留会话记录。选择聊天可能标为已读。')
         QTimer.singleShot(100,root,self.pump)
         QTimer.singleShot(500,root,self._start_ticks)
 
     def scan_duplicates(self):
-        self.dedup.setEnabled(False)
-        self.dedup.setText('扫描中…')
         home=self.store.home
         def scan():
             store=Store(home)
@@ -94,9 +101,6 @@ class Desk:
             try: return scan()
             except Exception as exc: return '去重扫描失败 · '+str(exc)
         def finish(message):
-            self.dedup.setEnabled(True)
-            self.dedup.setText('一键去重')
-            self.dedup.setToolTip(message)
             self.details()
             self.status(message)
         def start():
@@ -150,20 +154,15 @@ class Desk:
         c=self.store.chat(i)
         if not confirm('移除会话',f"删除「{c['name']}」的本地记录、设置、报告和归档副本？不会改动微信和原文件。此操作不能撤销。"): return
         self.store.forget(i)
-        self.twin.invalidate(i)
-        self.composer.drafts.pop((i,c['name']),None)
-        self.composer.ai_drafts.discard((i,c['name']))
         self.refresh()
         self.status('已移除本地会话。若启用自动发现，同一标题可能重新登记。')
 
     def status(self,msg):
         self.note.setText(str(msg)[:86])
         self.note.setToolTip(str(msg))
-        self.console.appendPlainText(now()+'   '+str(msg))
 
     def layout_fields(self):
-        return [self.root,self.split,self.list.header(),self.entries.header(),
-                self.tasks.header(),self.assets.header()]
+        return [self.root,self.split,self.list.header(),self.entries.header()]
 
     def save_layout(self):
         fields=self.layout_fields()
@@ -245,16 +244,7 @@ class Desk:
 
     def details(self):
         c=self.store.chat(self.current)
-        self.composer.select(c)
-        self.boards.refresh()
-        self.twin.refresh()
-        self.ai_text.clear()
-        if c and c['cat']!=CATS[-1]:
-            from digest_report import key_points,line
-            points=key_points(self.store.rows(self.current),c['cat'] in PROJECTS)
-            text=self.store.pref('summary'+str(self.current)) or '尚未生成模型摘要'
-            if points: text+='\n\n离线要点（原文摘录）\n\n'+'\n\n'.join(line(r) for r in points)
-            self.ai_text.setPlainText(text)
+
         self.title.setText(c['name'] if c else '等待识别微信')
         self.cat.setCurrentIndex(self.cat.findText(c['cat']) if c else -1)
         self.cat.setEnabled(bool(c))
@@ -267,10 +257,7 @@ class Desk:
         self.entry_chat=self.current
         first=self.entries.itemAt(1,1)
         anchor=first.data(0,Qt.UserRole) if same and first and scroll.value()<scroll.maximum() else None
-        for t in [self.entries,self.tasks,self.assets]: t.clear()
-        self.bound.setText('自动识别已启用 · 无需框选' if self.discover.isChecked() else
-                          ('已手动绑定' if c and c['config'] else '手动模式 · 未绑定'))
-        self.watchnote.setText('双击图片或表情预览并另存。项目群可额外绑定专用目录，自动复制已有及新增文件。\n'+(c['folder'] if c and c['folder'] else '未绑定目录'))
+        self.entries.clear()
         if c and c['cat']!=CATS[-1]:
             for r in self.store.rows(self.current):
                 if r['source'].startswith('列表摘要'): continue
@@ -295,8 +282,6 @@ class Desk:
                 if key in recent and ('快照' in f['source'] or '大图' in f['source']) and key not in self.thumbnails:
                     path=self.store.directory(self.current)/f['path']
                     self.thumbnails[key]=QIcon(str(path))
-                row=self.assets.append((f['stamp'],f['source'],Path(f['path']).name[13:]),str(f['id']))
-                if key in self.thumbnails: row.setIcon(0,self.thumbnails[key])
             for item in self.entries.rows.values():
                 key=marker_key(item.text(5))
                 if key:
@@ -307,19 +292,9 @@ class Desk:
                     item.setText(5,'大图 · 双击查看' if large else '快照 · 双击查看或采集大图')
                 if key in self.thumbnails: item.setIcon(5,self.thumbnails[key])
         else: self.thumbnails.clear()
-        self.refresh_tasks()
 
     def refresh_tasks(self):
-        self.tasks.clear()
-        self.task_review.pending.clear()
-        if not self.current: return
-        c=self.store.chat(self.current)
-        if not c or c['cat']==CATS[-1]: return
-        from task_filter import candidates
-        for r in candidates(self.store.db):
-            if r['chat']!=self.current or r['source'].startswith('列表摘要'): continue
-            if self.matches_filters(r) and self.task_review.visible(r):
-                self.tasks.append((r['name'],r['author'],r['tags'],r['due'],r['body']),str(r['id']))
+        return
 
     def need(self,project=False):
         c=self.store.chat(self.current)
@@ -362,8 +337,6 @@ class Desk:
         cat=self.cat.currentText()
         self.generation+=1
         self.store.category(i,cat)
-        self.boards.recategorized(i)
-        self.twin.invalidate(i)
         self.store.set('summary'+str(i),'')
         if cat==CATS[-1]:
             self.bind_conf('')
@@ -400,7 +373,7 @@ class Desk:
         self.status(f'新增 {n} 条，已跳过重复或空白内容')
 
     def selected(self):
-        t=self.tasks if self.tabs.currentIndex()==1 else self.entries
+        t=self.entries
         if not t.selected_id(): raise ValueError('请先选择一条记录')
         return self.store.db.execute('SELECT * FROM entries WHERE id=?',(t.selected_id(),)).fetchone()
 
@@ -427,7 +400,6 @@ class Desk:
             with self.store.db:
                 self.store.db.execute("UPDATE entries SET author=?,stamp=?,due=?,body=?,tags=?,source='人工核对',display_order=NULL WHERE id=?",(*vals,tag.currentText(),r['id']))
             self.generation+=1
-            self.twin.invalidate(r['chat'])
             self.store.set('summary'+str(r['chat']),'')
             self.store.report(r['chat'])
             self.details()
@@ -447,7 +419,6 @@ class Desk:
         r=self.selected()
         if confirm('确认删除','从本地记录和自动整理文档中删除所选内容？'):
             with self.store.db: self.store.db.execute('DELETE FROM entries WHERE id=?',(r['id'],))
-            self.twin.invalidate(r['chat'])
             self.store.set('summary'+str(r['chat']),'')
             self.generation+=1
             self.store.report(r['chat'])
@@ -457,9 +428,10 @@ class Desk:
         dest=save_file(initialfile='待办汇总.txt',defaultextension='.txt')
         if dest:
             lines=[]
-            for k,item in self.tasks.rows.items():
+            for k,item in self.entries.rows.items():
                 r=self.store.db.execute('SELECT * FROM entries WHERE id=?',(k,)).fetchone()
-                lines.append(' · '.join([r['stamp'],r['source']]+[item.text(j) for j in range(item.columnCount())]))
+                if r:
+                    lines.append(' · '.join([r['stamp'],r['source']]+[item.text(j) for j in range(item.columnCount())]))
             Path(dest).write_text('\n'.join(lines),encoding='utf-8-sig')
             self.status('已导出待办汇总')
 
@@ -482,7 +454,7 @@ class Desk:
 
     def view_asset(self,_=None):
         i=self.need()
-        selection=self.assets.selected_id()
+        selection=None
         if not selection: raise ValueError('请先选择一张图片或表情')
         item=self.store.db.execute('SELECT * FROM assets WHERE chat=? AND id=?',(i,selection)).fetchone()
         if item: self.preview_image(item)
@@ -728,7 +700,6 @@ class Desk:
         self.generation+=1
         if not self.running:
             self.lease=None if linked and self.discover.isChecked() else self.lease_factory()
-            self.boards.begin()
             self.last_monitor_status=None
             self.incoming=autochat.NewMessages()
             self.latest_notice=None
@@ -824,8 +795,6 @@ class Desk:
             text,pages,state,clips,failed,group=data
             count,saved=self.store.store_capture(i,text,clips,bool(model))
             if saved: self.large_images.pop(i,None)
-            self.boards.observe(i,newest,group,bool(count))
-            if count: self.twin.observe(i)
             if count or saved:
                 self.store.report(i)
                 self.details()
@@ -856,7 +825,6 @@ class Desk:
         if count:
             self.store.report(chat_id)
             if chat_id==self.current: self.details()
-            self.twin.observe(chat_id)
         return count
 
     def tick(self):
@@ -864,7 +832,7 @@ class Desk:
             self.switch()
             self.status('微信窗口已变化或接管失效，监控已暂停')
             return
-        if self.composer.pending or self.brief_pending: return
+        if self.brief_pending: return
         if self.pending_image and not self.busy:
             request,self.pending_image=self.pending_image,None
             self.collect_image(*request)
@@ -874,8 +842,6 @@ class Desk:
             self.requested=None
             self.backfill(target,False)
             return
-        self.twin.tick()
-        if self.boards.tick(): return
         if not self.running or self.busy or time.monotonic()<self.next: return
         self.next=time.monotonic()+int(self.delay.currentText())
         gen=self.generation
@@ -984,8 +950,6 @@ class Desk:
                 i,text,pics=result
                 count,n=self.store.store_capture(i,text,pics,bool(model and self.store.chat(i)['cat'] in PROJECTS))
                 if n: self.large_images.pop(i,None)
-                self.boards.observe(i,True,group,bool(count))
-                if count: self.twin.observe(i)
                 if n or count: copied.add(i)
                 total=len(text) if isinstance(text,list) else len(text.splitlines())
                 where='已选会话' if i==self.current else '其他会话'
@@ -1102,7 +1066,8 @@ def main():
                 app=Desk(root,tmp)
                 app.demo()
                 qt.processEvents()
-                assert app.tasks.topLevelItemCount()>=2
+                assert app.tabs.count()==1
+                assert app.entries.topLevelItemCount()>=1
                 app.store.db.close()
                 root.close()
             if '--frame' in sys.argv:

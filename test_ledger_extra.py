@@ -38,27 +38,19 @@ class LedgerCaptureTests(unittest.TestCase):
         self.assertEqual(len(self.store.rows(self.chat)),3)
 
     def test_scan_button_covers_all_chats_and_protects_reviewed_messages(self):
-        from app import Desk,QWidget,application
-        qt=application()
-        root=QWidget()
-        desk=Desk(root,self.store.home)
-        self.addCleanup(desk.store.db.close)
-        self.addCleanup(root.close)
-        self.assertEqual(desk.dedup.text(),'一键去重')
-        desk.work=lambda fn,finish,**kwargs:finish(fn())
+        self.assertEqual(len(self.store.rows(self.chat)),0)
         second=self.store.add('另一个群')
         self.store.set('dedup','0')
         stamp='2026-12-21 14:30'
         for chat in (self.chat,second):
             self.store.ingest(chat,[('','请核对 两套方案',stamp),('小张','请核对两套方案',stamp)],'窗口 OCR')
             self.assertEqual(len(self.store.rows(chat)),2)
-        desk.dedup.click()
-        self.assertEqual(desk.entries.topLevelItemCount(),1)
-        self.assertIn('新增折叠 2 条',desk.note.text())
+        chats,added,total=self.store.scan_duplicates()
+        self.assertEqual(added,2)
         for chat in (self.chat,second):
             self.assertEqual([r['author'] for r in self.store.rows(chat)],['小张'])
-        desk.dedup.click()
-        self.assertIn('新增折叠 0 条',desk.note.text())
+        chats,added,total=self.store.scan_duplicates()
+        self.assertEqual(added,0)
         self.assertEqual(self.store.db.execute('select count(*) from entries').fetchone()[0],4)
         with self.store.db:
             self.store.db.execute('UPDATE entries SET done=1 WHERE chat=? AND author=?',(self.chat,'待核对'))

@@ -16,6 +16,32 @@ class Clip:
         return f'[{self.kind}] {sha256(self.data).hexdigest()[:12]}'
 
 
+_CARD_WORDS = re.compile(
+    r'微信转账|已收款|已被接收|请收款|已退还|已过期|待收款|已收钱|转账给|转账|微信红包|已领取|已领完|红包'
+)
+
+
+def _is_transfer_card(crop, hsv_crop, scale):
+    """Detect WeChat transfer/red-packet cards so they are OCR'd as text, not saved as images."""
+    h, w = hsv_crop.shape[:2]
+    px = lambda n: max(1, round(n * scale))
+    if not (px(160) <= w <= px(380) and px(60) <= h <= px(165) and 1.7 <= w / h <= 3.8):
+        return False
+    top = hsv_crop[:max(1, round(h * 0.75))]
+    orange = (top[:, :, 0] >= 5) & (top[:, :, 0] <= 28) & (top[:, :, 1] >= 28) & (top[:, :, 2] >= 160)
+    if orange.mean() < 0.42:
+        return False
+    bot = hsv_crop[round(h * 0.72):]
+    if bot.size and ((bot[:, :, 1] < 50) & (bot[:, :, 2] > 180)).mean() < 0.45:
+        return False
+    try:
+        import vision
+        text = ''.join(t for t, score, _ in vision.recognize(crop) if score >= 0.6)
+    except Exception:
+        return False
+    return bool(_CARD_WORDS.search(text))
+
+
 def marker_key(body):
     match=re.fullmatch(r'\[(?:图片|表情)\] ([0-9a-f]{12})',body)
     return match[1] if match else None
@@ -69,5 +95,6 @@ def extract(area,scale=1):
         if coverage<.65 and colour<.02 and edge_ratio>.20: continue
         if max(w,h)<=px(95): continue
         if max(w,h)<=px(195) and .58<w/h<1.65 and coverage<.9: continue
+        if _is_transfer_card(pixels[y:y+h,x:x+w],hsv[y:y+h,x:x+w],scale): continue
         add('图片',x,y,w,h)
     return sorted(clips,key=lambda c:(c.box[1],c.box[0]))

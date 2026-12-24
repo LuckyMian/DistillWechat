@@ -510,19 +510,36 @@ class TestStore(unittest.TestCase):
             desk.store.store_capture(i,[('',p.marker) for p in clips],clips)
             desk.refresh()
             self.assertEqual(len(desk.thumbnails),1)
-            self.assertEqual(len(desk.assets.rows),1)
+            self.assertEqual(desk.entries.topLevelItemCount(),1)
             desk.entries.reveal(next(iter(desk.entries.rows)))
             with patch.object(desk,'preview_image') as view:
                 desk.view(None)
                 view.assert_called_once()
-            desk.assets.reveal(next(iter(desk.assets.rows)))
-            desk.view_asset()
-            from PySide6.QtWidgets import QDialog
-            self.assertTrue(root.findChild(QDialog).isVisible())
         finally:
             desk.store.db.close()
             root.close()
             root.deleteLater()
+
+    def test_transfer_card_not_saved_as_image(self):
+        import cv2
+        import numpy as np
+        from chat_media import extract, _is_transfer_card
+        # Build a synthetic WeChat transfer card with gentle shading + text/footer detail.
+        canvas = np.full((240, 420, 3), 245, dtype=np.uint8)
+        for col in range(90, 320):
+            t = (col - 90) / 230.0
+            canvas[50:120, col] = (int(50 + 25 * t), int(148 + 20 * t), int(245 - 8 * t))
+        canvas[120:145, 90:320] = (255, 255, 255)
+        canvas[72:88, 130:250] = (255, 255, 255)
+        canvas[94:102, 130:200] = (240, 240, 240)
+        canvas[128:138, 102:165] = (140, 140, 140)
+        crop = canvas[50:145, 90:320]
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        with patch('vision.recognize', return_value=[('￥100.00', 0.99, []), ('已收款', 0.98, []), ('微信转账', 0.99, [])]):
+            self.assertTrue(_is_transfer_card(crop, hsv, 1))
+            self.assertEqual(extract(canvas), [])
+        with patch('vision.recognize', return_value=[('风景照片', 0.95, [])]):
+            self.assertFalse(_is_transfer_card(crop, hsv, 1))
 
     def test_qt_navigation(self):
         from app import Desk, application, QWidget
@@ -531,9 +548,8 @@ class TestStore(unittest.TestCase):
         desk=Desk(root,self.home/'navigation')
         try:
             desk.demo()
-            self.assertEqual(desk.tabs.count(),8)
-            self.assertEqual(desk.tabs.tabText(7),'我的分身')
-            self.assertIn('个人任务',desk.tabs.tabText(6))
+            self.assertEqual(desk.tabs.count(),1)
+            self.assertEqual(desk.tabs.tabText(0),'会话记录')
             desk.search.setText('小林')
             self.assertEqual(desk.list.topLevelItemCount(),1)
             self.assertIn('小林',desk.title.text())
@@ -543,11 +559,9 @@ class TestStore(unittest.TestCase):
             desk.list.reveal(next(k for k,row in desk.list.rows.items() if '展厅' in row.text(0)))
             self.assertEqual(desk.query.text(),'')
             self.assertEqual(desk.entries.topLevelItemCount(),3)
-            desk.tabs.setCurrentIndex(1)
-            count=desk.tasks.topLevelItemCount()
-            desk.tasks.setCurrentItem(desk.tasks.topLevelItem(0))
+            desk.entries.setCurrentItem(desk.entries.topLevelItem(0))
             desk.done()
-            self.assertEqual(desk.tasks.topLevelItemCount(),count-1)
+            self.assertEqual(desk.entries.topLevelItem(0).text(0),'完成')
         finally:
             desk.store.db.close()
             root.close()
