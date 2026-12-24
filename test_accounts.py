@@ -42,6 +42,8 @@ class AccountTests(unittest.TestCase):
                 patch.object(dock,'same',return_value=True) as same, \
                 patch.object(dock.gui,'IsWindowVisible',return_value=True), \
                 patch.object(dock.gui,'IsIconic',return_value=False) as iconic, \
+                patch.object(dock,'is_cloaked',return_value=False) as cloaked, \
+                patch.object(dock,'sync_desktop',return_value=False) as sync_desk, \
                 patch.object(dock,'stack_after',return_value=None), \
                 patch.object(dock.win32api,'GetAsyncKeyState',return_value=0) as mouse, \
                 patch.object(dock,'window_info',return_value=((100,100,900,800),(0,0,2560,1400),1)) as info, \
@@ -86,6 +88,16 @@ class AccountTests(unittest.TestCase):
                 iconic.return_value=False
                 panel.sync()
                 self.assertTrue(root.isVisible())
+                sync_desk.reset_mock()
+                cloaked.return_value=True
+                panel.sync()
+                self.assertFalse(root.isVisible())
+                self.assertEqual(sync_desk.call_args.args[0],11)
+                cloaked.return_value=False
+                sync_desk.reset_mock()
+                panel.sync()
+                self.assertTrue(root.isVisible())
+                self.assertEqual(sync_desk.call_args.args[0],11)
                 same.return_value=False
                 panel.sync()
                 self.assertFalse(root.isVisible())

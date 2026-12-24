@@ -2,6 +2,7 @@
 import ctypes
 from ctypes import wintypes
 import time
+import uuid
 
 from PySide6.QtCore import Qt, QObject, QTimer
 from PySide6.QtWidgets import QWidget, QPushButton, QVBoxLayout, QScrollArea, QFrame, QSizePolicy
@@ -44,6 +45,63 @@ def window_info(hwnd):
     monitor=win32api.MonitorFromWindow(hwnd,c.MONITOR_DEFAULTTONEAREST)
     work=win32api.GetMonitorInfo(monitor)['Work']
     return frame,work,(ctypes.windll.user32.GetDpiForWindow(hwnd) or 96)/96
+
+
+def is_cloaked(hwnd):
+    cloaked=wintypes.DWORD()
+    return not ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd,14,ctypes.byref(cloaked),ctypes.sizeof(cloaked)) and bool(cloaked.value)
+
+
+class _VirtualDesktop:
+    CLSID=uuid.UUID('{AA509086-5CA9-4C25-8F95-589D3C07B48A}').bytes_le
+    IID=uuid.UUID('{A5CD92FF-29BE-454C-8D04-D82879FB3F1B}').bytes_le
+
+    def __init__(self):
+        self.ptr=None
+        self._get_id=None
+        self._move=None
+        try:
+            ole32=ctypes.windll.ole32
+            ole32.CoInitialize(None)
+            ptr=ctypes.c_void_p()
+            if ole32.CoCreateInstance(self.CLSID,None,1,self.IID,ctypes.byref(ptr))!=0 or not ptr.value:
+                return
+            vtbl=ctypes.cast(ptr,ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+            self.ptr=ptr
+            self._get_id=ctypes.WINFUNCTYPE(ctypes.c_long,ctypes.c_void_p,wintypes.HWND,ctypes.c_void_p)(vtbl[4])
+            self._move=ctypes.WINFUNCTYPE(ctypes.c_long,ctypes.c_void_p,wintypes.HWND,ctypes.c_void_p)(vtbl[5])
+        except (OSError,ValueError):
+            self.ptr=None
+
+    def desktop_id(self,hwnd):
+        if not self.ptr or not self._get_id:
+            return None
+        buf=ctypes.create_string_buffer(16)
+        if self._get_id(self.ptr,hwnd,buf)!=0:
+            return None
+        raw=buf.raw
+        return raw if any(raw) else None
+
+    def move(self,hwnd,guid):
+        if not self.ptr or not self._move or not guid:
+            return False
+        return self._move(self.ptr,hwnd,ctypes.create_string_buffer(guid,16))==0
+
+
+_vdm=None
+
+
+def sync_desktop(host,panel):
+    """Keep the dock window on the same virtual desktop as WeChat."""
+    global _vdm
+    if _vdm is None:
+        _vdm=_VirtualDesktop()
+    host_id=_vdm.desktop_id(host)
+    if not host_id:
+        return False
+    if _vdm.desktop_id(panel)==host_id:
+        return False
+    return _vdm.move(panel,host_id)
 
 
 MOVE_START, MOVE_END = 0x000A, 0x000B  # EVENT_SYSTEM_MOVESIZESTART / END
@@ -192,14 +250,18 @@ class WeChatDock(QObject):
                 self.root.hide()
                 return
             h=self.target[0]
-            if gui.IsIconic(h):
+            hwnd=int(self.root.winId())
+            cloaked=is_cloaked(h)
+            if gui.IsIconic(h) or cloaked:
+                if cloaked:
+                    sync_desktop(h,hwnd)
                 self.anchor=None
                 self.root.hide()
                 return
+            sync_desktop(h,hwnd)
             box,right=self.position(*window_info(h))
             if self.collapsed:
                 self.handle.setText(('›' if right else '‹')+'\n微\n信\n副\n窗')
-            hwnd=int(self.root.winId())
             after=stack_after(h,hwnd)
             x,y,r,b=gui.GetWindowRect(hwnd)
             if (x,y,r-x,b-y)!=box or after is not None:
